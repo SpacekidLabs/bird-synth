@@ -1,0 +1,39 @@
+[package]
+name = "bird"
+version = "0.2.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "BIRD — a semi-modular waveguide instrument"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "bird"
+path = "src/bin/standalone.rs"
+required-features = ["standalone"]
+
+[[bin]]
+name = "render-demo"
+path = "src/bin/render_demo.rs"
+
+[features]
+default = ["standalone"]
+standalone = ["dep:eframe", "dep:cpal"]
+
+[dependencies]
+nih_plug = { git = "https://github.com/robbert-vdh/nih-plug.git", rev = "de421011f41a6d10fc8c7a6084e4f4dee0143683" }
+nih_plug_egui = { git = "https://github.com/robbert-vdh/nih-plug.git", rev = "de421011f41a6d10fc8c7a6084e4f4dee0143683" }
+eframe = { version = "0.31.1", default-features = false, features = ["glow", "default_fonts"], optional = true }
+cpal = { version = "0.15.3", optional = true }
+hound = "3.5.1"
+
+[build-dependencies]
+cc = "1.4.5"
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+
+[profile.dev]
+opt-level = 1

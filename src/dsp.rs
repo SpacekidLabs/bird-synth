@@ -1,0 +1,912 @@
+//! Allocation-free, 12-voice coupled fractional-delay waveguide synthesis.
+use crate::controls::{is_discrete, Control::*, Patch, Shared, DESTS, ROUTES, SOURCES};
+use crate::timbre::{Body, Excitation, Formants};
+use std::{f32::consts::TAU, sync::atomic::Ordering};
+const MAX_DELAY: usize = 8192;
+const POLYPHONY: usize = 12;
+
+pub(crate) struct Guide {
+    delay: Vec<f32>,
+    write: usize,
+    lowpass: f32,
+    allpass: f32,
+    output: f32,
+    tuning_key: [f32; 6],
+    delay_samples: usize,
+    fraction: f32,
+    tone: f32,
+    dispersion_coeff: f32,
+    feedback: f32,
+}
+impl Guide {
+    pub(crate) fn new() -> Self {
+        Self {
+            delay: vec![0.; MAX_DELAY],
+            write: 0,
+            lowpass: 0.,
+            allpass: 0.,
+            output: 0.,
+            tuning_key: [f32::NAN; 6],
+            delay_samples: 2,
+            fraction: 0.,
+            tone: 0.5,
+            dispersion_coeff: 0.,
+            feedback: 0.,
+        }
+    }
+    pub(crate) fn reset(&mut self) {
+        self.delay.fill(0.);
+        self.write = 0;
+        self.lowpass = 0.;
+        self.allpass = 0.;
+        self.output = 0.;
+    }
+    pub(crate) fn tick(
+        &mut self,
+        excitation: f32,
+        frequency: f32,
+        decay: f32,
+        damping: f32,
+        dispersion: f32,
+        material: u8,
+        sr: f32,
+    ) -> f32 {
+        let key = [frequency, decay, damping, dispersion, material as f32, sr];
+        if key != self.tuning_key {
+            self.tuning_key = key;
+            self.tone =
+                (0.98 - damping * 0.83 - if material == 1 { 0.06 } else { 0. }).clamp(0.08, 0.98);
+            self.dispersion_coeff = dispersion * if material == 2 { 0.74 } else { 0.38 };
+            // Tune to phase delay at the fundamental, not DC group delay. For the
+            // tube this includes the phase of the parallel dry/all-pass branches.
+            let w = std::f64::consts::TAU * frequency.max(8.) as f64 / sr as f64;
+            let (sin, cos) = w.sin_cos();
+            let q = 1. - self.tone as f64;
+            let lp_phase = (q * sin).atan2(1. - q * cos);
+            let ap = self.dispersion_coeff as f64;
+            let (nr, ni) = (cos - ap, -sin);
+            let (dr, di) = (1. - ap * cos, ap * sin);
+            let denominator = dr * dr + di * di;
+            let (mut real, mut imag) = (
+                (nr * dr + ni * di) / denominator,
+                (ni * dr - nr * di) / denominator,
+            );
+            if material == 1 {
+                real = 0.55 + 0.45 * real;
+                imag *= 0.45;
+            }
+            let filter_phase = lp_phase - imag.atan2(real);
+            let length =
+                ((std::f64::consts::TAU - filter_phase) / w).clamp(2., (MAX_DELAY - 2) as f64);
+            self.delay_samples = length.floor() as usize;
+            // Linear interpolation itself has a frequency-dependent phase. Solve
+            // its blend coefficient so that the complete loop is exactly 2π.
+            let phase = (length - length.floor()) * w;
+            self.fraction =
+                (phase.sin() / ((w - phase).sin() + phase.sin()).max(1e-15)).clamp(0., 1.) as f32;
+            self.feedback = 0.001_f32
+                .powf(length as f32 / (sr * decay.max(0.05)))
+                .min(0.9998);
+        }
+        // Integer indexing prevents the fractional delay from being quantized by
+        // subtracting it from a large f32 write position as the ring wraps.
+        let i = (self.write + MAX_DELAY - self.delay_samples) % MAX_DELAY;
+        let previous = (i + MAX_DELAY - 1) % MAX_DELAY;
+        let delayed = self.delay[i] * (1. - self.fraction) + self.delay[previous] * self.fraction;
+        let tone = self.tone;
+        let coeff = self.dispersion_coeff;
+        self.lowpass += tone * (delayed - self.lowpass);
+        let dispersed = -coeff * self.lowpass + self.allpass;
+        self.allpass = self.lowpass + coeff * dispersed;
+        let feedback = self.feedback;
+        let wave = if material == 1 {
+            self.lowpass * 0.55 + dispersed * 0.45
+        } else {
+            dispersed
+        };
+        self.delay[self.write] = (excitation + wave * feedback).clamp(-4., 4.);
+        self.write = (self.write + 1) % MAX_DELAY;
+        self.output = delayed;
+        delayed
+    }
+}
+struct Voice {
+    a: Body,
+    b: Body,
+    excitation: Excitation,
+    note: u8,
+    base_frequency: f32,
+    channel: u8,
+    velocity: f32,
+    pressure: f32,
+    gate: bool,
+    active: bool,
+    age: u64,
+    env: f32,
+    timbre_env: f32,
+    random: f32,
+    random_target: f32,
+    random_phase: f32,
+    rng: u32,
+    dc_x: f32,
+    dc_y: f32,
+    pub filter_mod: f32,
+    pub formant_mod: f32,
+}
+impl Voice {
+    fn new(seed: u32) -> Self {
+        Self {
+            a: Body::new(),
+            b: Body::new(),
+            excitation: Excitation::new(seed),
+            note: 60,
+            base_frequency: crate::tuning::equal_temperament(60),
+            channel: 0,
+            velocity: 0.,
+            pressure: 0.,
+            gate: false,
+            active: false,
+            age: 0,
+            env: 0.,
+            timbre_env: 1.,
+            random: 0.,
+            random_target: 0.,
+            random_phase: 0.,
+            rng: seed,
+            dc_x: 0.,
+            dc_y: 0.,
+            filter_mod: 0.,
+            formant_mod: 0.,
+        }
+    }
+    fn trigger(&mut self, note: u8, velocity: f32, channel: u8, age: u64) {
+        self.a.reset();
+        self.b.reset();
+        self.excitation.trigger();
+        self.note = note;
+        self.base_frequency = crate::tuning::equal_temperament(note);
+        self.channel = channel;
+        self.velocity = velocity.clamp(0., 1.);
+        self.pressure = 0.;
+        self.gate = true;
+        self.active = true;
+        self.age = age;
+        self.env = 0.;
+        self.timbre_env = 1.;
+        self.random_phase = 1.;
+        self.dc_x = 0.;
+        self.dc_y = 0.;
+    }
+    fn tick(
+        &mut self,
+        p: &Patch,
+        lfo: f32,
+        lfo2: f32,
+        wheel: f32,
+        bend: f32,
+        sr: f32,
+    ) -> (f32, f32) {
+        if !self.active {
+            return (0., 0.);
+        }
+        let target = if self.gate { 1. } else { 0. };
+        let time = if self.gate {
+            p.get(Attack)
+        } else {
+            p.get(Release) / 6.9
+        };
+        self.env += (target - self.env) * (1. - (-1. / (time * sr).max(1.)).exp());
+        self.timbre_env *= (-1. / (sr * p.get(TimbreDecay))).exp();
+        if !self.gate && self.env < 0.00005 {
+            self.active = false;
+            return (0., 0.);
+        }
+        self.random_phase += p.get(MotionRate) / sr;
+        if self.random_phase >= 1. {
+            self.random_phase -= 1.;
+            self.rng ^= self.rng << 13;
+            self.rng ^= self.rng >> 17;
+            self.rng ^= self.rng << 5;
+            self.random_target = self.rng as f32 / u32::MAX as f32 * 2. - 1.;
+        }
+        self.random +=
+            (self.random_target - self.random) * (1. - (-8. * p.get(MotionRate) / sr).exp());
+        let sources = [
+            lfo,
+            self.velocity,
+            self.env,
+            wheel,
+            lfo2,
+            self.random,
+            self.timbre_env,
+            (self.note as f32 - 60.) / 48.,
+            self.pressure,
+        ];
+        let mut mods = [0.; DESTS.len()];
+        for route in ROUTES {
+            let source = p
+                .get(route[0])
+                .round()
+                .clamp(0., (SOURCES.len() - 1) as f32) as usize;
+            let dest = p.get(route[1]).round().clamp(0., (DESTS.len() - 1) as f32) as usize;
+            mods[dest] += sources[source] * p.get(route[2]);
+        }
+        self.filter_mod = mods[4];
+        self.formant_mod = mods[14];
+        let motion = p.get(Motion);
+        let drift = (lfo2 * 0.6 + self.random * 0.4) * motion;
+        let frequency = self.base_frequency * 2_f32.powf(bend * 2. / 12.);
+        let fa = frequency * 2_f32.powf((p.get(TuneA) + mods[0] * 2.) / 12.);
+        let fb = frequency * 2_f32.powf(p.get(TuneB) / 12.);
+        let brightness = (p.get(Brightness) + mods[1] * 0.5).clamp(0.01, 1.);
+        let position = (p.get(Position) + mods[5] * 0.35).clamp(0.02, 0.98);
+        let energy = (p.get(Energy) + mods[13] * 0.5).clamp(0., 1.);
+        let morph = (p.get(ExciterMorph) + mods[9] * 0.5 + drift * 0.2).clamp(0., 1.);
+        let index = (p.get(FmIndex) + mods[10] * 4. + drift * 1.5).clamp(0., 8.);
+        let fold = (p.get(Fold) + mods[8] * 0.5).clamp(0., 1.);
+        let input = self.excitation.tick(
+            p.get(Exciter) as usize,
+            morph,
+            frequency,
+            brightness,
+            position,
+            p.get(Texture),
+            energy,
+            p.get(Density),
+            p.get(FmRatio),
+            index,
+            fold,
+            self.env,
+            self.a.output,
+            sr,
+        ) * p.get(Force)
+            * self.velocity;
+        let coupling = (p.get(Coupling) + mods[2] * 0.3).clamp(0., 1.);
+        let topology = p.get(Topology).round() as usize;
+        let (ca, cb) = match topology {
+            1 => (0., self.a.output.tanh() * coupling * 0.18),
+            2 => (
+                (self.b.output * 2.).tanh() * coupling * 0.06,
+                (self.a.output * 2.).tanh() * coupling * 0.06,
+            ),
+            _ => (
+                (self.b.output - self.a.output) * coupling * 0.035,
+                (self.a.output - self.b.output) * coupling * 0.035,
+            ),
+        };
+        let scan = (p.get(Scan) + mods[6] * 0.5 + drift * 0.34).clamp(0., 1.);
+        let structure = (p.get(Structure) + mods[7] * 0.5).clamp(0., 1.);
+        let ma = (p.get(MorphA) + mods[11] * 0.5 + drift * 0.13).clamp(0., 1.);
+        let mb = (p.get(MorphB) + mods[11] * 0.5 - drift * 0.13).clamp(0., 1.);
+        let a = self.a.tick(
+            input + ca,
+            fa,
+            p.get(DecayA),
+            p.get(DampingA),
+            p.get(DispersionA),
+            p.get(MaterialA) as usize,
+            ma,
+            structure,
+            scan,
+            position,
+            sr,
+        );
+        let b = self.b.tick(
+            input * if topology == 1 { 0.12 } else { 0.78 } + cb,
+            fb,
+            p.get(DecayB),
+            (p.get(DampingB) + mods[3] * 0.5).clamp(0., 1.),
+            p.get(DispersionB),
+            p.get(MaterialB) as usize,
+            mb,
+            structure,
+            (1. - scan) * 0.6 + scan * 0.4,
+            position,
+            sr,
+        );
+        let balance = p.get(Balance);
+        let ring = (p.get(Ring) + mods[12] * 0.5).clamp(0., 1.);
+        let mixed = a * (1. - balance).sqrt() + b * balance.sqrt();
+        let mono = (mixed * (1. - ring * 0.75) + (a * b * 3.).tanh() * ring) * self.env;
+        let dc = mono - self.dc_x + 0.995 * self.dc_y;
+        self.dc_x = mono;
+        self.dc_y = dc;
+        let side = (a - b) * p.get(Width) * 0.25 * self.env;
+        (dc + side, dc - side)
+    }
+}
+struct SpaceEffect {
+    lines: [Vec<f32>; 4],
+    positions: [usize; 4],
+    damp: [f32; 4],
+    lengths: [usize; 4],
+}
+impl SpaceEffect {
+    fn new(sr: f32) -> Self {
+        let lengths = [0.0713, 0.0897, 0.1071, 0.1313].map(|s| (s * sr) as usize);
+        Self {
+            lines: std::array::from_fn(|i| vec![0.; lengths[i]]),
+            positions: [0; 4],
+            damp: [0.; 4],
+            lengths,
+        }
+    }
+    fn reset(&mut self) {
+        for l in &mut self.lines {
+            l.fill(0.);
+        }
+        self.positions = [0; 4];
+        self.damp = [0.; 4];
+    }
+    fn tick(&mut self, l: f32, r: f32, size: f32) -> (f32, f32) {
+        let v: [f32; 4] = std::array::from_fn(|i| self.lines[i][self.positions[i]]);
+        let sum = v.iter().sum::<f32>() * 0.5;
+        let fb = 0.45 + size * 0.49;
+        for i in 0..4 {
+            self.damp[i] += 0.42 * ((sum - v[i]) - self.damp[i]);
+            self.lines[i][self.positions[i]] =
+                (if i % 2 == 0 { l } else { r }) * 0.25 + self.damp[i] * fb;
+            self.positions[i] = (self.positions[i] + 1) % self.lengths[i];
+        }
+        (v[0] + v[2], v[1] + v[3])
+    }
+}
+pub struct Engine {
+    tuning: Option<Box<dyn crate::tuning::TuningSource>>,
+    voices: [Voice; POLYPHONY],
+    sr: f32,
+    counter: u64,
+    lfo: f32,
+    lfo2: f32,
+    formants: Formants,
+    fx: SpaceEffect,
+    filter: [f32; 2],
+    pub wheel: f32,
+    pub bend: f32,
+    keys: u64,
+    scope_counter: usize,
+    scope_index: usize,
+    smoothed: Patch,
+    smoothing: f32,
+    patch_initialized: bool,
+}
+impl Engine {
+    pub fn new(sr: f32) -> Self {
+        Self {
+            tuning: None,
+            voices: std::array::from_fn(|i| Voice::new(1337 + i as u32 * 7919)),
+            sr,
+            counter: 0,
+            lfo: 0.,
+            lfo2: 0.,
+            formants: Formants::new(),
+            fx: SpaceEffect::new(sr),
+            filter: [0.; 2],
+            wheel: 0.,
+            bend: 0.,
+            keys: 0,
+            scope_counter: 0,
+            scope_index: 0,
+            smoothed: Patch::default(),
+            smoothing: 1. - (-1. / (0.012 * sr)).exp(),
+            patch_initialized: false,
+        }
+    }
+    /// Construct on the control thread; registers one MTS-ESP client per engine.
+    /// Offline renderers use `new()` for reproducible equal-tempered output.
+    pub fn with_mts_esp(sr: f32) -> Self {
+        let mut engine = Self::new(sr);
+        engine.tuning = crate::tuning::MtsClient::new()
+            .map(|client| Box::new(client) as Box<dyn crate::tuning::TuningSource>);
+        engine
+    }
+
+    /// Call once per audio block, before UI/MIDI note events. Active voices,
+    /// including sustain and release tails, follow live master tuning changes.
+    pub fn refresh_tuning(&mut self, shared: &Shared) {
+        let mut connected = false;
+        if let Some(tuning) = &mut self.tuning {
+            connected = tuning.connected();
+            for voice in self.voices.iter_mut().filter(|voice| voice.active) {
+                voice.base_frequency = crate::tuning::valid_frequency(
+                    tuning.frequency(voice.note, voice.channel),
+                    voice.note,
+                );
+            }
+        }
+        shared
+            .mts_connected
+            .store(connected as u32, Ordering::Relaxed);
+    }
+
+    pub fn reset(&mut self) {
+        for v in &mut self.voices {
+            v.active = false;
+            v.gate = false;
+            v.env = 0.;
+            v.a.reset();
+            v.b.reset();
+        }
+        self.fx.reset();
+        self.filter = [0.; 2];
+        self.lfo = 0.;
+        self.lfo2 = 0.;
+        self.formants.reset();
+        self.keys = 0;
+        self.wheel = 0.;
+        self.bend = 0.;
+        self.patch_initialized = false;
+    }
+    pub fn note_on(&mut self, note: u8, velocity: f32, channel: u8) {
+        if note >= 128 || channel >= 16 {
+            return;
+        }
+        if velocity <= 0. {
+            self.note_off(note, channel);
+            return;
+        }
+        let frequency = if let Some(tuning) = &mut self.tuning {
+            if tuning.should_filter(note, channel) {
+                return;
+            }
+            crate::tuning::valid_frequency(tuning.frequency(note, channel), note)
+        } else {
+            crate::tuning::equal_temperament(note)
+        };
+        self.counter += 1;
+        let idx = self
+            .voices
+            .iter()
+            .position(|v| !v.active)
+            .unwrap_or_else(|| {
+                self.voices
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, v)| v.age)
+                    .unwrap()
+                    .0
+            });
+        self.voices[idx].trigger(note, velocity, channel, self.counter);
+        self.voices[idx].base_frequency = frequency;
+    }
+    pub fn note_off(&mut self, note: u8, channel: u8) {
+        for v in &mut self.voices {
+            if v.note == note && v.channel == channel {
+                v.gate = false;
+            }
+        }
+    }
+    pub fn pressure(&mut self, note: Option<u8>, channel: u8, value: f32) {
+        for v in &mut self.voices {
+            if v.active && v.channel == channel && note.map_or(true, |n| v.note == n) {
+                v.pressure = value.clamp(0., 1.);
+            }
+        }
+    }
+    pub fn sync_ui(&mut self, shared: &Shared) {
+        if shared.panic.swap(0, Ordering::Relaxed) > 0 {
+            self.reset();
+            shared.keys.store(0, Ordering::Relaxed);
+        }
+        let keys = shared.keys.load(Ordering::Relaxed);
+        let changed = keys ^ self.keys;
+        for i in 0..60 {
+            if changed & (1 << i) != 0 {
+                if keys & (1 << i) != 0 {
+                    self.note_on(36 + i, 0.8, 15)
+                } else {
+                    self.note_off(36 + i, 15)
+                }
+            }
+        }
+        self.keys = keys;
+    }
+    pub fn tick(&mut self, p: &Patch) -> (f32, f32) {
+        // Seed restored/new patches before their first sample. Ramping from the
+        // factory tunings would bend the start of notes after project loading.
+        if !self.patch_initialized {
+            self.smoothed = *p;
+            self.patch_initialized = true;
+        }
+        // Smooth continuous automation in the audio thread; enum and route selections are discrete.
+        for (i, value) in p.values.iter().enumerate() {
+            if is_discrete(i) {
+                self.smoothed.values[i] = *value;
+            } else {
+                self.smoothed.values[i] += self.smoothing * (*value - self.smoothed.values[i]);
+            }
+        }
+        let p = &self.smoothed;
+        self.lfo = (self.lfo + p.get(LfoRate) / self.sr).fract();
+        let lfo = match p.get(LfoShape).round() as u8 {
+            1 => 1. - 4. * (self.lfo - 0.5).abs(),
+            2 => {
+                if self.lfo < 0.5 {
+                    1.
+                } else {
+                    -1.
+                }
+            }
+            _ => (self.lfo * TAU).sin(),
+        };
+        self.lfo2 = (self.lfo2 + p.get(Lfo2Rate) / self.sr).fract();
+        let lfo2 = match p.get(Lfo2Shape).round() as usize {
+            1 => 1. - 4. * (self.lfo2 - 0.5).abs(),
+            2 => {
+                if self.lfo2 < 0.5 {
+                    1.
+                } else {
+                    -1.
+                }
+            }
+            _ => (self.lfo2 * TAU).sin(),
+        };
+        let (mut l, mut r) = (0., 0.);
+        let (mut cutoff_mod, mut formant_mod, mut count) = (0., 0., 0.);
+        for v in &mut self.voices {
+            let (a, b) = v.tick(p, lfo, lfo2, self.wheel, self.bend, self.sr);
+            l += a;
+            r += b;
+            if v.active {
+                cutoff_mod += v.filter_mod;
+                formant_mod += v.formant_mod;
+                count += 1.;
+            }
+        }
+        let divisor = if count > 0. { count } else { 1. };
+        let cutoff = p.get(Cutoff) + cutoff_mod / divisor * 0.5;
+        (l, r) = self.formants.tick(
+            l,
+            r,
+            (p.get(Formant) + formant_mod / divisor * 0.5).clamp(0., 1.),
+            p.get(FormantMix),
+            self.sr,
+        );
+        let hz = 120. * (150_f32).powf(cutoff.clamp(0., 1.));
+        let coeff = 1. - (-TAU * hz / self.sr).exp();
+        self.filter[0] += coeff * (l - self.filter[0]);
+        self.filter[1] += coeff * (r - self.filter[1]);
+        let (wet_l, wet_r) = self.fx.tick(self.filter[0], self.filter[1], p.get(Size));
+        let mix = p.get(Space);
+        let gain = 10_f32.powf(p.get(Gain) / 20.) * 1.8;
+        (
+            ((self.filter[0] * (1. - mix * 0.5) + wet_l * mix) * gain).tanh(),
+            ((self.filter[1] * (1. - mix * 0.5) + wet_r * mix) * gain).tanh(),
+        )
+    }
+    pub fn report_sample(&mut self, s: &Shared, l: f32, r: f32) {
+        for (atom, value) in [(&s.peak_l, l), (&s.peak_r, r)] {
+            let old = f32::from_bits(atom.load(Ordering::Relaxed));
+            atom.store(value.abs().max(old * 0.99985).to_bits(), Ordering::Relaxed);
+        }
+        self.scope_counter += 1;
+        if self.scope_counter >= 16 {
+            self.scope_counter = 0;
+            s.scope[self.scope_index].store(((l + r) * 0.5).to_bits(), Ordering::Relaxed);
+            self.scope_index = (self.scope_index + 1) % 192;
+        }
+    }
+    pub fn report_voices(&self, s: &Shared) {
+        s.voices.store(
+            self.voices.iter().filter(|v| v.active).count() as u32,
+            Ordering::Relaxed,
+        );
+        let mut bits = 0;
+        for v in &self.voices {
+            if v.active && v.gate && (36..96).contains(&v.note) {
+                bits |= 1u64 << (v.note - 36);
+            }
+        }
+        s.active_notes.store(bits, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{atomic::AtomicU32, Arc};
+
+    // A controllable master substitutes only the external SDK reads, exercising
+    // the same note allocation, block refresh and voice rendering as live audio.
+    struct TestTuning(Arc<AtomicU32>);
+    impl crate::tuning::TuningSource for TestTuning {
+        fn frequency(&mut self, note: u8, channel: u8) -> f64 {
+            let hz = self.0.load(Ordering::Relaxed);
+            if hz == 0 {
+                crate::tuning::equal_temperament(note) as f64
+            } else {
+                hz as f64 + channel as f64
+            }
+        }
+        fn should_filter(&mut self, note: u8, channel: u8) -> bool {
+            self.connected() && note == 60 && channel == 2
+        }
+        fn connected(&mut self) -> bool {
+            self.0.load(Ordering::Relaxed) != 0
+        }
+    }
+    fn tuned_engine() -> (Engine, Arc<AtomicU32>) {
+        let master = Arc::new(AtomicU32::new(432));
+        let mut engine = Engine::new(48000.);
+        engine.tuning = Some(Box::new(TestTuning(master.clone())));
+        (engine, master)
+    }
+
+    #[test]
+    fn mts_mapping_channels_and_zero_velocity_note_off() {
+        let (mut engine, _) = tuned_engine();
+        engine.note_on(60, 0.8, 2); // Unmapped: must not consume a voice.
+        engine.note_on(128, 0.8, 0);
+        engine.note_on(69, 0.8, 16);
+        assert_eq!(engine.voices.iter().filter(|v| v.active).count(), 0);
+        engine.note_on(69, 0.8, 0);
+        engine.note_on(69, 0.8, 1);
+        assert_eq!(engine.voices[0].base_frequency, 432.);
+        assert_eq!(engine.voices[1].base_frequency, 433.);
+        engine.note_on(69, 0., 0);
+        assert!(!engine.voices[0].gate);
+        assert!(engine.voices[1].gate);
+    }
+
+    #[test]
+    fn mts_retunes_held_and_released_voices_and_falls_back_on_disconnect() {
+        let (mut engine, master) = tuned_engine();
+        let shared = Shared::default();
+        engine.note_on(69, 0.8, 0);
+        engine.note_on(69, 0.8, 1);
+        engine.note_off(69, 1);
+        master.store(450, Ordering::Relaxed);
+        engine.refresh_tuning(&shared);
+        assert_eq!(engine.voices[0].base_frequency, 450.);
+        assert_eq!(engine.voices[1].base_frequency, 451.);
+        assert_eq!(shared.mts_connected.load(Ordering::Relaxed), 1);
+        master.store(0, Ordering::Relaxed);
+        engine.refresh_tuning(&shared);
+        assert_eq!(engine.voices[0].base_frequency, 440.);
+        assert_eq!(engine.voices[1].base_frequency, 440.);
+        assert_eq!(shared.mts_connected.load(Ordering::Relaxed), 0);
+        master.store(432, Ordering::Relaxed);
+        engine.reset(); // Reset preserves the client and its live tuning.
+        shared.keys.store(1 << (69 - 36), Ordering::Relaxed);
+        engine.refresh_tuning(&shared);
+        engine.sync_ui(&shared);
+        assert_eq!(engine.voices[0].channel, 15);
+        assert_eq!(engine.voices[0].base_frequency, 447.);
+    }
+
+    #[test]
+    fn mts_frequency_reaches_audio_and_composes_with_bend_and_body_tuning() {
+        let (mut tuned, _) = tuned_engine();
+        let mut reference = Engine::new(48000.);
+        let mut patch = crate::controls::legacy_patch();
+        patch.set(Space, 0.);
+        // Noise-only excitation makes the reference independent of the exciter's
+        // tuned oscillator, so this compares both resonators' pitch paths.
+        patch.set(Texture, 0.);
+        let mut reference_patch = patch;
+        let offset = 12. * (432_f32 / 440.).log2();
+        reference_patch.set(TuneA, patch.get(TuneA) + offset);
+        reference_patch.set(TuneB, patch.get(TuneB) + offset);
+        tuned.bend = 0.37;
+        reference.bend = 0.37;
+        tuned.note_on(69, 0.8, 0);
+        reference.note_on(69, 0.8, 0);
+        let (mut error, mut energy) = (0_f64, 0_f64);
+        for _ in 0..12000 {
+            let (l, r) = tuned.tick(&patch);
+            let (a, b) = reference.tick(&reference_patch);
+            error += ((l - a).powi(2) + (r - b).powi(2)) as f64;
+            energy += (a * a + b * b) as f64;
+        }
+        assert!(energy > 0.01);
+        assert!(
+            error / energy < 0.0001,
+            "relative audio error: {}",
+            error / energy
+        );
+    }
+
+    #[test]
+    fn idle_is_silent() {
+        let mut e = Engine::new(48000.);
+        for _ in 0..5000 {
+            assert_eq!(e.tick(&Patch::default()), (0., 0.));
+        }
+    }
+    #[test]
+    fn notes_sound_and_release() {
+        let mut e = Engine::new(48000.);
+        let mut p = Patch::default();
+        p.set(Release, 0.05);
+        e.note_on(60, 0.8, 0);
+        let energy = (0..12000)
+            .map(|_| {
+                let (l, r) = e.tick(&p);
+                l * l + r * r
+            })
+            .sum::<f32>();
+        assert!(energy > 0.01);
+        e.note_off(60, 0);
+        for _ in 0..48000 {
+            e.tick(&p);
+        }
+        assert!(!e.voices.iter().any(|v| v.active));
+    }
+    #[test]
+    fn extreme_patches_are_finite_and_bounded() {
+        for mode in 0..4 {
+            let mut p = Patch::default();
+            p.set(Exciter, mode as f32);
+            p.set(Coupling, 1.);
+            p.set(DecayA, 12.);
+            p.set(DecayB, 12.);
+            p.set(DispersionA, 1.);
+            p.set(Space, 1.);
+            p.set(Size, 1.);
+            let mut e = Engine::new(44100.);
+            for note in 40..56 {
+                e.note_on(note, 1., 0);
+            }
+            for _ in 0..50000 {
+                let (l, r) = e.tick(&p);
+                assert!(l.is_finite() && r.is_finite() && l.abs() <= 1. && r.abs() <= 1.);
+            }
+        }
+    }
+    #[test]
+    fn reset_clears_tails() {
+        let mut e = Engine::new(48000.);
+        e.note_on(60, 1., 0);
+        for _ in 0..8000 {
+            e.tick(&Patch::default());
+        }
+        e.reset();
+        assert_eq!(e.tick(&Patch::default()), (0., 0.));
+    }
+    #[test]
+    fn note_off_respects_midi_channel() {
+        let mut e = Engine::new(48000.);
+        e.note_on(60, 0.8, 1);
+        e.note_on(60, 0.8, 2);
+        e.note_off(60, 1);
+        assert!(!e.voices[0].gate);
+        assert!(e.voices[1].gate);
+    }
+}
+
+#[cfg(test)]
+mod tuning_tests {
+    use super::*;
+    fn pitch(samples: &[f32], sr: f32, expected: f32) -> f32 {
+        let period = sr / expected;
+        let lo = (period * 0.9) as usize;
+        let hi = (period * 1.1).ceil() as usize;
+        let count = samples.len() - hi - 2;
+        let corr = |lag: usize| -> f64 {
+            let (mut xy, mut xx, mut yy) = (0., 0., 0.);
+            let mean = samples.iter().map(|x| *x as f64).sum::<f64>() / samples.len() as f64;
+            for i in 0..count {
+                let x = samples[i] as f64 - mean;
+                let y = samples[i + lag] as f64 - mean;
+                xy += x * y;
+                xx += x * x;
+                yy += y * y;
+            }
+            xy / (xx * yy).sqrt().max(1e-100)
+        };
+        let best = (lo..=hi)
+            .max_by(|&a, &b| corr(a).total_cmp(&corr(b)))
+            .unwrap();
+        let (a, b, c) = (corr(best - 1), corr(best), corr(best + 1));
+        let offset = (0.5 * (a - c) / (a - 2. * b + c)).clamp(-0.5, 0.5);
+        sr / (best as f32 + offset as f32)
+    }
+    #[test]
+    fn waveguide_fundamentals_track_midi_tuning() {
+        for sr in [44100., 48000., 96000.] {
+            for note in [48., 69., 84.] {
+                for material in 0..3 {
+                    let f = 440. * 2_f32.powf((note - 69.) / 12.);
+                    let mut g = Guide::new();
+                    let mut samples = Vec::new();
+                    let mut filter = [0.; 4];
+                    let alpha = 1. - (-TAU * f * 1.15 / sr).exp();
+                    for i in 0..(sr * 0.55) as usize {
+                        let mut x = g.tick(
+                            if i == 0 { 0.5 } else { 0. },
+                            f,
+                            12.,
+                            0.32,
+                            0.8,
+                            material,
+                            sr,
+                        );
+                        for state in &mut filter {
+                            *state += alpha * (x - *state);
+                            x = *state;
+                        }
+                        if i > (sr * 0.18) as usize {
+                            samples.push(x);
+                        }
+                    }
+                    let measured = pitch(&samples, sr, f);
+                    let cents = 1200. * (measured / f).log2();
+                    assert!(cents.abs()<3.,"sr={sr}, note={note}, material={material}: {cents:.2} cents ({measured:.3} Hz)");
+                }
+            }
+        }
+    }
+    #[test]
+    fn default_held_note_does_not_wobble() {
+        for note in [60u8, 69, 81] {
+            let sr = 48000.;
+            let mut e = Engine::new(sr);
+            let mut p = crate::controls::legacy_patch();
+            p.set(Space, 0.);
+            e.note_on(note, 0.8, 0);
+            let target = 440. * 2_f32.powf((note as f32 - 69.) / 12.);
+            // Exclude the sub-audible DC decay from the pitch estimator. It can
+            // outlive the musical partials, particularly on upper-register plucks.
+            let hp = (-TAU * target * 0.25 / sr).exp();
+            let mut previous = [0.; 2];
+            let mut filtered = [0.; 2];
+            let samples: Vec<f32> = (0..144000)
+                .map(|_| {
+                    let (l, r) = e.tick(&p);
+                    let mut x = (l + r) * 0.5;
+                    for stage in 0..2 {
+                        filtered[stage] = hp * (filtered[stage] + x - previous[stage]);
+                        previous[stage] = x;
+                        x = filtered[stage];
+                    }
+                    x
+                })
+                .collect();
+            let cents: Vec<f32> = [4800, 9600, 14400, 36000, 60000, 96000]
+                .into_iter()
+                .filter_map(|start| {
+                    let window = &samples[start..start + 9600];
+                    let rms =
+                        (window.iter().map(|x| x * x).sum::<f32>() / window.len() as f32).sqrt();
+                    // A plucked waveguide eventually decays into numerical noise;
+                    // pitch is meaningful only while there is measurable sound.
+                    if rms < 0.00001 {
+                        return None;
+                    }
+                    Some(1200. * (pitch(window, sr, target) / target).log2())
+                })
+                .collect();
+            assert!(
+                cents.len() >= 3,
+                "Insufficient audible windows for MIDI {note}"
+            );
+            let low = cents.iter().copied().fold(f32::INFINITY, f32::min);
+            let high = cents.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            eprintln!("Held MIDI {note}: {cents:?} cents");
+            assert!(
+                high - low < 3.,
+                "Held MIDI {note} drifted {:.2} cents",
+                high - low
+            );
+            assert!(
+                low.abs().max(high.abs()) < 5.,
+                "Held MIDI {note} is detuned: {cents:?}"
+            );
+        }
+    }
+    #[test]
+    fn restored_patch_starts_at_its_own_tuning() {
+        let mut e = Engine::new(48000.);
+        let mut p = Patch::default();
+        p.set(TuneA, -12.);
+        p.set(TuneB, 7.);
+        e.note_on(60, 0.8, 0);
+        e.tick(&p);
+        assert_eq!(e.smoothed.get(TuneA), -12.);
+        assert_eq!(e.smoothed.get(TuneB), 7.);
+        e.reset();
+        p.set(TuneA, 5.);
+        e.tick(&p);
+        assert_eq!(e.smoothed.get(TuneA), 5.);
+    }
+}
