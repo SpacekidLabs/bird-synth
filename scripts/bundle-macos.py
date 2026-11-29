@@ -1,18 +1,56 @@
 #!/usr/bin/env python3
-"""Bundle locally built Apple Silicon or Intel artifacts. Does not install plugins."""
-import pathlib, plistlib, shutil, subprocess
+"""Bundle BIRD for macOS into dist/. Does not install plugins.
+
+    scripts/bundle-macos.py              VST3, CLAP and the standalone app for this Mac's CPU,
+                                         from an existing `cargo build --release`
+    scripts/bundle-macos.py --universal  VST3 and CLAP only, built for Apple Silicon and Intel
+                                         and joined with lipo (used by scripts/make-pkg.sh)
+"""
+import pathlib, plistlib, re, shutil, subprocess, sys
+
 root = pathlib.Path(__file__).resolve().parent.parent
 out = root / 'dist'
+universal = '--universal' in sys.argv[1:]
+version = re.search(r'^version = "(.+)"', (root / 'Cargo.toml').read_text(), re.M).group(1)
+targets = ['aarch64-apple-darwin', 'x86_64-apple-darwin']
+
+
+def build_universal_lib():
+    """Build the plugin library for both CPUs (without the standalone app's dependencies) and lipo it."""
+    slices = []
+    for target in targets:
+        subprocess.run(['cargo', 'build', '--release', '--lib', '--no-default-features', '--target', target],
+                       cwd=root, check=True)
+        slices.append(str(root / 'target' / target / 'release' / 'libbird.dylib'))
+    joined = root / 'target' / 'universal' / 'libbird.dylib'
+    joined.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(['lipo', '-create', *slices, '-output', str(joined)], check=True)
+    return joined
+
+
+if universal:
+    lib = build_universal_lib()
+    bundles = [('vst3', lib, 'BNDL'), ('clap', lib, 'BNDL')]
+else:
+    release = root / 'target' / 'release'
+    bundles = [('vst3', release / 'libbird.dylib', 'BNDL'), ('clap', release / 'libbird.dylib', 'BNDL'),
+               ('app', release / 'bird', 'APPL')]
+
 out.mkdir(exist_ok=True)
-for suffix, binary, package in [('vst3','libbird.dylib','BNDL'),('clap','libbird.dylib','BNDL'),('app','bird','APPL')]:
+for suffix, binary, package in bundles:
     bundle = out / f'BIRD.{suffix}'
+    shutil.rmtree(bundle, ignore_errors=True)
     contents = bundle / 'Contents'
     macos = contents / 'MacOS'
-    macos.mkdir(parents=True, exist_ok=True)
+    macos.mkdir(parents=True)
     executable = 'bird' if suffix == 'app' else 'BIRD'
-    shutil.copy2(root/'target'/'release'/binary, macos/executable)
-    (macos/executable).chmod(0o755)
-    info = dict(CFBundleName='BIRD',CFBundleDisplayName='BIRD',CFBundleIdentifier=f'audio.bird.waveguide.{suffix}',CFBundleExecutable=executable,CFBundlePackageType=package,CFBundleShortVersionString='0.2.0',CFBundleVersion='1',NSHighResolutionCapable=True,LSMinimumSystemVersion='11.0',NSPrincipalClass='NSApplication')
-    with (contents/'Info.plist').open('wb') as f: plistlib.dump(info, f)
-    subprocess.run(['codesign','--force','--sign','-',str(bundle)],check=True)
+    shutil.copy2(binary, macos / executable)
+    (macos / executable).chmod(0o755)
+    info = dict(CFBundleName='BIRD', CFBundleDisplayName='BIRD', CFBundleIdentifier=f'audio.bird.waveguide.{suffix}',
+                CFBundleExecutable=executable, CFBundlePackageType=package, CFBundleShortVersionString=version,
+                CFBundleVersion=version, NSHighResolutionCapable=True, LSMinimumSystemVersion='11.0',
+                NSPrincipalClass='NSApplication')
+    with (contents / 'Info.plist').open('wb') as f:
+        plistlib.dump(info, f)
+    subprocess.run(['codesign', '--force', '--sign', '-', str(bundle)], check=True)
     print(bundle.relative_to(root))

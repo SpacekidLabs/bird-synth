@@ -1,8 +1,17 @@
-# BIRD 0.2 — Waveguide Laboratory
+# BIRD 0.3 — Waveguide Laboratory
 
 A semi-modular Rust instrument combining tuned waveguides with morphing modal bodies, continuous and particle excitation, and per-voice timbre modulation. The native interface is shared by the VST3, CLAP and standalone app.
 
 ![BIRD Evolution interface](assets/bird-evolution.png)
+
+## Install (macOS)
+
+Download `BIRD-<version>-universal.pkg` from [Releases](https://github.com/SpacekidLabs/bird-synth/releases) and open it. It runs on Apple Silicon and Intel (macOS 11 or later) and installs only the plug-ins:
+
+- `/Library/Audio/Plug-Ins/VST3/BIRD.vst3`
+- `/Library/Audio/Plug-Ins/CLAP/BIRD.clap`
+
+The installer isn't signed by an Apple developer yet, so macOS refuses to open it the first time: right-click it and choose **Open**, or allow it in **System Settings → Privacy & Security**. After that, DAWs load the plug-ins without further warnings. Restart or rescan your DAW; BIRD shows up as an instrument. MTS-ESP is optional (see below).
 
 ## Start here
 
@@ -66,9 +75,10 @@ cargo build --release
 /usr/bin/python3 scripts/validate-plugin.py
 cargo run --release --bin bird
 cargo run --release --bin render_textures
+scripts/make-pkg.sh
 ```
 
-The macOS bundler creates `dist/BIRD.app`, `dist/BIRD.vst3` and `dist/BIRD.clap` with local ad-hoc signatures. Bundles target the build machine's architecture and are not notarized. Other platforms require their own packaging and host validation. NIH-plug and the resolved dependency graph are pinned in Cargo.lock. Run `python3 scripts/generate-params.py` after adding controls; existing parameter IDs must stay stable.
+The macOS bundler creates `dist/BIRD.app`, `dist/BIRD.vst3` and `dist/BIRD.clap` with local ad-hoc signatures for the build machine's architecture. `bundle-macos.py --universal` instead builds only the VST3 and CLAP for Apple Silicon and Intel (both Rust targets must be installed: `rustup target add aarch64-apple-darwin x86_64-apple-darwin`), and `scripts/make-pkg.sh` packages those as `dist/pkg/BIRD-<version>-universal.pkg`. Nothing is notarized. Other platforms require their own packaging and host validation. NIH-plug and the resolved dependency graph are pinned in Cargo.lock. Run `python3 scripts/generate-params.py` after adding controls; existing parameter IDs must stay stable.
 
 `render_textures` writes eight seven-second held-note demonstrations under `dist/demos/`, reports their audio levels, and times a twelve-voice render. This is an offline performance observation, not a real-time deadline guarantee. The native CLAP smoke host validates lifecycle, parameter count, stereo audio, event timing and state save/load. VST3 factory export is checked; the build is not certified across all DAWs.
 
