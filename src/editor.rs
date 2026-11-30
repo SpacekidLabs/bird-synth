@@ -281,8 +281,7 @@ impl EditorState {
                 match self.tab {
                     0 => self.instrument(ui, &c, p, shared),
                     1 => self.evolution(ui, &c, p),
-                    2 => self.patch_bay(ui, &c, p),
-                    _ => self.settings(ui, &c, shared),
+                    _ => self.patch_bay(ui, &c, p),
                 }
                 self.keyboard(ui, &c, shared);
                 c.line((24., 829.), (1256., 829.), 1., LINE);
@@ -331,7 +330,7 @@ impl EditorState {
                     self.preset_menu(ui, &c, p);
                 }
                 if self.help {
-                    self.help_panel(ui, &c);
+                    self.help_panel(ui, &c, shared);
                 }
             });
         if p.values != before.values && !self.loaded_this_frame {
@@ -413,7 +412,6 @@ impl EditorState {
             (432., 114., "INSTRUMENT"),
             (550., 100., "EVOLUTION"),
             (654., 106., "PATCH BAY"),
-            (764., 92., "SETTINGS"),
         ]
         .iter()
         .enumerate()
@@ -1387,99 +1385,6 @@ impl EditorState {
         }
         c.mono(1040., 696., 9., "8 ROUTES / 15 TARGETS", MUTED);
     }
-    fn settings(&mut self, ui: &mut Ui, c: &Canvas, s: &Shared) {
-        c.section(24., 175., "↳", "INSTRUMENT SETTINGS", 1232.);
-        c.panel(24., 200., 604., 531.);
-        c.panel(644., 200., 612., 531.);
-        c.text(48., 225., 25., "Made to be played.", INK);
-        c.text(
-            48.,
-            269.,
-            13.,
-            "BIRD is a semi-modular physical modelling instrument.",
-            MUTED,
-        );
-        for (i, (k, v)) in [
-            ("ENGINE", "Waveguides + twelve-mode bodies"),
-            ("POLYPHONY", "12 voices · quietest release stolen first"),
-            (
-                "SAMPLE RATE",
-                &format!("{} Hz", s.sample_rate.load(Ordering::Relaxed)),
-            ),
-            (
-                "AUDIO",
-                if s.audio_ok.load(Ordering::Relaxed) > 0 {
-                    "Connected"
-                } else {
-                    "No audio device available"
-                },
-            ),
-            ("FORMATS", "VST3 · CLAP · standalone"),
-            ("MIDI", "Note on/off · sustain · pitch bend · mod wheel"),
-        ]
-        .iter()
-        .enumerate()
-        {
-            let y = 316. + i as f32 * 49.;
-            c.mono(48., y, 10., *k, MUTED);
-            c.text(193., y - 1., 12., *v, INK);
-            c.line((48., y + 31.), (602., y + 31.), 0.8, LINE);
-        }
-        c.text(669., 225., 25., "A few useful gestures.", INK);
-        for (i, (title, desc)) in [
-            (
-                "SHAPE",
-                "Drag knobs vertically. Hold Shift for finer adjustments.",
-            ),
-            (
-                "RESET",
-                "Double-click any knob or slider to restore its default.",
-            ),
-            (
-                "PLAY",
-                "Use A W S E D F T G Y H U J K to play the keyboard.",
-            ),
-            (
-                "PATCH",
-                "Click a source jack, then a destination in the patch bay.",
-            ),
-            (
-                "EXPLORE",
-                "Click the preset name to browse twelve starting points.",
-            ),
-            (
-                "CLEAR",
-                "Panic stops all voices and clears the effect tail.",
-            ),
-        ]
-        .iter()
-        .enumerate()
-        {
-            let y = 284. + i as f32 * 57.;
-            c.mono(670., y, 10., *title, ORANGE);
-            c.text(670., y + 19., 12., *desc, MUTED);
-        }
-        if c.button(
-            ui,
-            "panic_settings",
-            670.,
-            644.,
-            185.,
-            40.,
-            "ALL NOTES OFF",
-            true,
-        ) {
-            s.panic.store(1, Ordering::Relaxed);
-            self.status = "All voices and effect tails cleared.".into();
-        }
-        c.mono(
-            48.,
-            689.,
-            10.,
-            "DESIGNED IN RUST.  INSPIRED BY THE PHYSICAL WORLD.",
-            MUTED,
-        );
-    }
     fn keyboard(&mut self, ui: &mut Ui, c: &Canvas, s: &Shared) {
         c.fill(24., 749., 1232., 66., 5., INK);
         c.mono(40., 758., 8., "OCTAVE", Color32::from_rgb(150, 159, 146));
@@ -1631,7 +1536,7 @@ impl EditorState {
         };
         s.keys.store(self.keyboard_notes | mouse, Ordering::Relaxed);
     }
-    fn help_panel(&mut self, ui: &mut Ui, c: &Canvas) {
+    fn help_panel(&mut self, ui: &mut Ui, c: &Canvas, s: &Shared) {
         let c = Canvas {
             p: ui
                 .ctx()
@@ -1640,49 +1545,74 @@ impl EditorState {
             s: c.s,
         };
         c.fill(0., 0., WIDTH, HEIGHT, 0., Color32::from_black_alpha(95));
-        c.panel(366., 211., 548., 386.);
-        c.mono(396., 239., 10., "WELCOME TO THE LABORATORY", ORANGE);
-        c.text(396., 273., 32., "Sound, with a life of its own.", INK);
+        c.panel(240., 150., 800., 560.);
+        c.mono(276., 180., 10., "WELCOME TO THE LABORATORY", ORANGE);
+        c.text(276., 206., 32., "Sound, with a life of its own.", INK);
         c.text(
-            396.,
-            331.,
-            14.,
-            "Excite a string. Set a tube in motion. Let them interact.",
-            MUTED,
-        );
-        c.text(
-            396.,
-            359.,
+            276.,
+            256.,
             13.,
-            "Start with a preset, then play the keys with your mouse",
+            "Start with a preset, then play. Turn the knobs to find your sound.",
             MUTED,
         );
-        c.text(
-            396.,
-            379.,
-            13.,
-            "or computer keyboard. Turn the knobs to find your sound.",
-            MUTED,
-        );
-        c.text(
-            396.,
-            420.,
-            13.,
-            "The patch bay adds eight freely assignable modulation paths.",
-            MUTED,
-        );
-        c.text(
-            396.,
-            444.,
-            13.,
-            "In your DAW, BIRD also responds to MIDI and automation.",
-            MUTED,
-        );
+        c.line((276., 290.), (1004., 290.), 1., LINE);
+        for (i, (title, desc)) in [
+            ("SHAPE", "Drag knobs up or down. Hold Shift for fine steps."),
+            ("RESET", "Double-click a knob or slider."),
+            ("PLAY", "Keys A W S E D F T G Y H U J K, or the mouse."),
+            ("PATCH", "Click a source jack, then a destination."),
+            ("EXPLORE", "Click the preset name to browse."),
+            (
+                "STOP",
+                "Silences all voices and the space at once. Use it if a note hangs.",
+            ),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let y = 310. + i as f32 * 49.;
+            c.mono(276., y, 10., *title, ORANGE);
+            c.text(276., y + 17., 12., *desc, MUTED);
+        }
+        c.line((676., 306.), (676., 600.), 1., LINE);
+        let rate = format!("{} Hz", s.sample_rate.load(Ordering::Relaxed));
+        for (i, (title, value)) in [
+            ("ENGINE", "Waveguides and twelve-mode bodies"),
+            ("POLYPHONY", "12 voices; releasing notes give way first"),
+            ("SAMPLE RATE", &rate),
+            (
+                "AUDIO",
+                if s.audio_ok.load(Ordering::Relaxed) > 0 {
+                    "Running"
+                } else {
+                    "Not running"
+                },
+            ),
+            (
+                "MIDI",
+                "Notes, sustain, bend, mod wheel, pressure, all notes off",
+            ),
+            (
+                "TUNING",
+                if s.mts_connected.load(Ordering::Relaxed) > 0 {
+                    "MTS-ESP master"
+                } else {
+                    "12-TET; follows an MTS-ESP master when there is one"
+                },
+            ),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let y = 310. + i as f32 * 49.;
+            c.mono(704., y, 10., *title, SAGE);
+            c.text(704., y + 17., 12., *value, MUTED);
+        }
         if c.button(
             ui,
             "closehelp",
-            396.,
-            508.,
+            276.,
+            636.,
             194.,
             43.,
             "LET’S MAKE SOME SOUND",
@@ -1691,10 +1621,10 @@ impl EditorState {
             self.help = false;
         }
         c.mono(
-            711.,
-            524.,
+            860.,
+            652.,
             9.,
-            concat!("BIRD  /  ", env!("CARGO_PKG_VERSION")),
+            concat!("BIRD ", env!("CARGO_PKG_VERSION"), "  /  VST3  /  CLAP"),
             MUTED,
         );
     }
