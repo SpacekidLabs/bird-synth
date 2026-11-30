@@ -54,6 +54,76 @@ impl Drop for MtsClient {
     }
 }
 
+/// The pitches of one channel of the master's tuning.
+pub(crate) struct Scale {
+    table: [f32; 128],
+    /// Ascending octaves (log2 of Hz).
+    pitches: [f32; 128],
+    count: usize,
+}
+impl Scale {
+    pub(crate) const EMPTY: Self = Self {
+        table: [0.; 128],
+        pitches: [0.; 128],
+        count: 0,
+    };
+    pub(crate) fn clear(&mut self) {
+        self.count = 0;
+    }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+    /// Neither allocates nor locks. Unmapped notes are left out.
+    pub(crate) fn read(&mut self, tuning: &mut dyn TuningSource, channel: u8) {
+        let mut table = [0.; 128];
+        for (note, hz) in table.iter_mut().enumerate() {
+            let note = note as u8;
+            if !tuning.should_filter(note, channel) {
+                *hz = valid_frequency(tuning.frequency(note, channel), note);
+            }
+        }
+        if table == self.table && self.count > 0 {
+            return;
+        }
+        self.table = table;
+        self.count = 0;
+        for hz in table.into_iter().filter(|hz| *hz > 0.) {
+            self.pitches[self.count] = hz.log2();
+            self.count += 1;
+        }
+        self.pitches[..self.count].sort_unstable_by(f32::total_cmp);
+    }
+    /// The nearest pitch, or the pitch itself outside the scale's range.
+    pub(crate) fn nearest(&self, pitch: f32) -> f32 {
+        let pitches = &self.pitches[..self.count];
+        let above = pitches.partition_point(|p| *p < pitch);
+        if above == 0 || above == pitches.len() {
+            return pitch;
+        }
+        let (low, high) = (pitches[above - 1], pitches[above]);
+        if pitch - low < high - pitch {
+            low
+        } else {
+            high
+        }
+    }
+}
+/// How far a body's partials move toward a scale.
+#[derive(Clone, Copy)]
+pub(crate) struct Snap<'a> {
+    pub(crate) scale: &'a Scale,
+    pub(crate) amount: f32,
+    /// The body's unmodulated pitch in octaves, so that bends don't change the choice.
+    pub(crate) pitch: f32,
+}
+impl Snap<'_> {
+    /// Factor to a partial's frequency.
+    pub(crate) fn factor(&self, ratio: f32) -> f32 {
+        let partial = self.pitch + ratio.log2();
+        ((self.scale.nearest(partial) - partial) * self.amount).exp2()
+    }
+}
+
 pub(crate) fn equal_temperament(note: u8) -> f32 {
     440. * 2_f32.powf((note as f32 - 69.) / 12.)
 }
@@ -79,6 +149,37 @@ mod tests {
         assert_eq!(valid_frequency(432.123, 69), 432.123_f32);
     }
 
+    #[test]
+    fn scale_lookup_leaves_out_unmapped_notes_and_stays_in_range() {
+        struct Pentatonic;
+        impl TuningSource for Pentatonic {
+            fn frequency(&mut self, note: u8, _: u8) -> f64 {
+                equal_temperament(note) as f64
+            }
+            fn should_filter(&mut self, note: u8, _: u8) -> bool {
+                ![0, 2, 4, 7, 9].contains(&(note % 12)) || !(24..96).contains(&note)
+            }
+            fn connected(&mut self) -> bool {
+                true
+            }
+        }
+        let mut scale = Scale::EMPTY;
+        assert!(scale.is_empty());
+        scale.read(&mut Pentatonic, 0);
+        let pitch = |note: f32| (440_f32).log2() + (note - 69.) / 12.;
+        for (note, nearest) in [
+            (61.2, 62.),
+            (60.9, 60.),
+            (64.4, 64.),
+            (65.9, 67.),
+            (71.1, 72.),
+        ] {
+            assert!((scale.nearest(pitch(note)) - pitch(nearest)).abs() < 0.0001);
+        }
+        for outside in [10., 110.] {
+            assert_eq!(scale.nearest(pitch(outside)), pitch(outside));
+        }
+    }
     #[test]
     fn official_sdk_client_lifecycle_and_queries() {
         // Read-only integration check: does not register or alter a master.

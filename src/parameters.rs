@@ -148,6 +148,8 @@ pub(crate) struct BirdParams {
     route8_dest: FloatParam,
     #[id = "route8_amount"]
     route8_amount: FloatParam,
+    #[id = "scale_snap"]
+    scale_snap: FloatParam,
 }
 fn make_param(i: usize) -> FloatParam {
     let s = SPECS[i];
@@ -240,6 +242,7 @@ impl Default for BirdParams {
             route8_source: make_param(66),
             route8_dest: make_param(67),
             route8_amount: make_param(68),
+            scale_snap: make_param(69),
         }
     }
 }
@@ -315,6 +318,7 @@ impl BirdParams {
             &self.route8_source,
             &self.route8_dest,
             &self.route8_amount,
+            &self.scale_snap,
         ]
     }
     pub(crate) fn patch(&self) -> Patch {

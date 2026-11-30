@@ -52,7 +52,7 @@ const INTERVALS: [f32; 8] = [0., 0., 0., 12., 7., -12., 5., 19.];
 /// Pitch is never a random destination.
 const FIRST_DEST: usize = 1;
 
-/// The controls of a section. Output gain belongs to none.
+/// The controls of a section. Output gain and the scale snap belong to none.
 pub fn section(index: usize) -> Vec<Control> {
     match index {
         0 => EXCITER.to_vec(),
@@ -198,7 +198,7 @@ mod tests {
     };
 
     #[test]
-    fn every_control_but_gain_is_in_one_section() {
+    fn every_control_but_gain_and_tuning_is_in_one_section() {
         let mut seen = [0; N];
         for s in 0..4 {
             for c in section(s) {
@@ -206,7 +206,7 @@ mod tests {
             }
         }
         for i in 0..N {
-            let expected = (i != Gain as usize) as i32;
+            let expected = ![Gain as usize, ScaleSnap as usize].contains(&i) as i32;
             assert_eq!(seen[i], expected, "{}", SPECS[i].name);
         }
     }

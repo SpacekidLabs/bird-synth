@@ -69,7 +69,9 @@ the computer/on-screen keyboard uses MIDI channel 16. Body tuning, pitch modulat
 and pitch bend remain relative to the tuned frequency. Without a master, BIRD uses
 A4 = 440 Hz equal temperament. Disconnecting the master also retunes active voices
 back to equal temperament. Tuning is supplied by the master, not saved in BIRD's
-preset. Direct Scala file loading and MIDI tuning SysEx are not included.
+preset. **Scale snap** on the Evolution page moves the upper modes of the modal bodies
+toward the nearest pitches of the master's scale, so a tuning sounds consonant with its
+own timbre. The fundamental stays put, and without a master it does nothing. Direct Scala file loading and MIDI tuning SysEx are not included.
 
 ## What makes the sound
 
@@ -86,7 +88,7 @@ preset. Direct Scala file loading and MIDI tuning SysEx are not included.
 | Routing | 8 bipolar routes × 9 sources × 15 destinations; timbral motion does not implicitly route into pitch |
 | Output | Low-pass, four-line stereo diffusion, width and output gain |
 | Performance | 12 voices, repeated notes strike the ringing body, sustain, ±2-semitone pitch bend, mod wheel, channel/polyphonic pressure; a thirteenth note replaces the quietest releasing voice, or else the oldest |
-| Host | VST3 / CLAP, 69 automatable parameters, DAW state persistence |
+| Host | VST3 / CLAP, 70 automatable parameters, DAW state persistence |
 
 These modal families use designed spectra rather than measurements of particular physical objects. The FM and folding stages are creative sound generators, not a claim of fully band-limited nonlinear processing. LFOs are free-running in Hz; there is no tempo sync or MPE. Pitch bend and mod wheel are global. The formant and output filters receive the average active-voice modulation depth.
 

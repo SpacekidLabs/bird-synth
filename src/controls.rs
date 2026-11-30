@@ -88,7 +88,7 @@ controls! {
     Route8Source, "Mod 8 source", 0., 8., 8., "";
     Route8Dest, "Mod 8 destination", 0., 14., 13., "";
     Route8Amount, "Mod 8 amount", -1., 1., 0.3, "%";
-
+    ScaleSnap, "MTS-ESP partial snap", 0., 1., 0., "%";
 }
 pub const N: usize = Control::Count as usize;
 /// The stable parameter ID, as generate-params.py writes it: `FmRatio` is `fm_ratio`.

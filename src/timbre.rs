@@ -1,6 +1,7 @@
 //! Modal bodies, continuous/particle exciters, and a moving formant filter.
 //! Mode families are artistic spectra, not measurements of specific objects.
 use crate::dsp::{Guide, DAMPER_HIGHS};
+use crate::tuning::Snap;
 use std::f32::consts::{PI, TAU};
 
 const MODES: usize = 12;
@@ -57,6 +58,7 @@ impl ModalBank {
         structure: f32,
         scan: f32,
         position: f32,
+        snap: Option<Snap>,
         model: usize,
         sr: f32,
     ) -> f32 {
@@ -69,7 +71,10 @@ impl ModalBank {
                 } else {
                     harmonic + (RATIOS[model][i] - harmonic) * structure
                 };
-                let hz = freq * ratio;
+                let hz = match snap {
+                    Some(snap) if i > 0 => freq * ratio * snap.factor(ratio),
+                    _ => freq * ratio,
+                };
                 let omega = TAU * hz.min(sr * 0.45) / sr;
                 let life = (decay / (1. + damping * (ratio - 1.) * 1.7)).max(0.025);
                 let radius = (-6.907755 / (life * sr)).exp().min(0.99999);
@@ -154,6 +159,7 @@ impl Resonators {
         structure: f32,
         scan: f32,
         position: f32,
+        snap: Option<Snap>,
         sr: f32,
     ) -> f32 {
         let chosen = [self.model, (self.model + 1) % 6];
@@ -168,7 +174,7 @@ impl Resonators {
                 // is an odd-mode bank so no delay state is ticked twice.
                 if slot == 1 && chosen[0] == 0 {
                     self.banks[slot].tick(
-                        input, freq, decay, damp, damper, structure, scan, position, 1, sr,
+                        input, freq, decay, damp, damper, structure, scan, position, snap, 1, sr,
                     )
                 } else {
                     self.guide.tick(
@@ -192,6 +198,7 @@ impl Resonators {
                     structure,
                     scan,
                     position,
+                    snap,
                     chosen[slot],
                     sr,
                 )
@@ -241,6 +248,7 @@ impl Body {
         structure: f32,
         scan: f32,
         position: f32,
+        snap: Option<Snap>,
         sr: f32,
     ) -> f32 {
         let model = model.min(5);
@@ -257,7 +265,7 @@ impl Body {
         }
         let mut run = |set: usize| {
             self.sets[set].tick(
-                input, freq, decay, damp, disp, damper, morph, structure, scan, position, sr,
+                input, freq, decay, damp, disp, damper, morph, structure, scan, position, snap, sr,
             )
         };
         let mut output = run(self.current);
@@ -509,8 +517,8 @@ mod tests {
         let mut b = Vec::new();
         for i in 0..24000 {
             let input = if i == 0 { 1. } else { 0. };
-            a.push(plate.tick(input, 220., 3., 0.1, 0., 1., 0.3, 0.24, 2, 48000.));
-            b.push(membrane.tick(input, 220., 3., 0.1, 0., 1., 0.3, 0.24, 3, 48000.));
+            a.push(plate.tick(input, 220., 3., 0.1, 0., 1., 0.3, 0.24, None, 2, 48000.));
+            b.push(membrane.tick(input, 220., 3., 0.1, 0., 1., 0.3, 0.24, None, 3, 48000.));
         }
         let plate_at_plate = spectral_power(&a, 220. * 1.47);
         let membrane_at_plate = spectral_power(&b, 220. * 1.47);
@@ -530,7 +538,7 @@ mod tests {
                     (start..start + count).fold(0_f32, |largest, i| {
                         let input = (TAU * 110. * i as f32 / 48000.).sin() * 0.05;
                         let x = body.tick(
-                            input, 110., 3., 0.3, 0., 0., model, morph, 0.5, 0.3, 0.3, 48000.,
+                            input, 110., 3., 0.3, 0., 0., model, morph, 0.5, 0.3, 0.3, None, 48000.,
                         );
                         let step = (x - last).abs();
                         last = x;
@@ -563,7 +571,7 @@ mod tests {
                 i / 100 % 6
             };
             let x = body.tick(
-                input, 110., 3., 0.3, 0., 0., model, 0., 0.5, 0.3, 0.3, 48000.,
+                input, 110., 3., 0.3, 0., 0., model, 0., 0.5, 0.3, 0.3, None, 48000.,
             );
             let step = (x - last).abs();
             last = x;
@@ -585,8 +593,8 @@ mod tests {
         let mut high = Vec::new();
         for i in 0..24000 {
             let input = if i == 0 { 1. } else { 0. };
-            low.push(a.tick(input, 220., 3., 0.1, 0., 1., 0., 0.24, 4, 48000.));
-            high.push(b.tick(input, 220., 3., 0.1, 0., 1., 1., 0.24, 4, 48000.));
+            low.push(a.tick(input, 220., 3., 0.1, 0., 1., 0., 0.24, None, 4, 48000.));
+            high.push(b.tick(input, 220., 3., 0.1, 0., 1., 1., 0.24, None, 4, 48000.));
         }
         let fundamental_ratio = spectral_power(&low, 220.) / spectral_power(&high, 220.);
         assert!((0.95..1.05).contains(&fundamental_ratio));

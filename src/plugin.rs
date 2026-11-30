@@ -1,10 +1,10 @@
 use crate::{
-    controls::Shared,
+    controls::{param_id, Shared, SPECS},
     dsp::Engine,
     editor::{EditorState, Gestures, ParamHost},
     parameters::BirdParams,
 };
-use nih_plug::prelude::*;
+use nih_plug::{prelude::*, wrapper::state::ParamValue};
 use nih_plug_egui::create_egui_editor;
 use std::sync::{atomic::Ordering, Arc};
 
@@ -122,6 +122,16 @@ impl Plugin for Bird {
     const SAMPLE_ACCURATE_AUTOMATION: bool = true;
     type SysExMessage = ();
     type BackgroundTask = ();
+    /// Projects saved before a parameter existed get its default, not whatever an
+    /// instance that is being reused was set to.
+    fn filter_state(state: &mut PluginState) {
+        for (i, spec) in SPECS.iter().enumerate() {
+            state
+                .params
+                .entry(param_id(i))
+                .or_insert(ParamValue::F32(spec.default));
+        }
+    }
     fn params(&self) -> Arc<dyn Params> {
         self.params.clone()
     }
@@ -351,6 +361,18 @@ mod tests {
         for (i, (id, _, _)) in params.param_map().iter().enumerate() {
             assert_eq!(crate::controls::param_id(i), *id);
         }
+    }
+    #[test]
+    fn older_states_get_defaults_for_new_parameters() {
+        let mut state = PluginState {
+            version: "0.3.0".into(),
+            params: [("gain".to_string(), ParamValue::F32(-20.))].into(),
+            fields: Default::default(),
+        };
+        Bird::filter_state(&mut state);
+        assert_eq!(state.params.len(), crate::controls::N);
+        assert!(matches!(state.params["gain"], ParamValue::F32(v) if v == -20.));
+        assert!(matches!(state.params["scale_snap"], ParamValue::F32(0.)));
     }
     #[test]
     fn host_defaults_match_the_shared_patch() {

@@ -1,6 +1,7 @@
 //! Allocation-free, 12-voice coupled fractional-delay waveguide synthesis.
 use crate::controls::{is_discrete, Control::*, Patch, Shared, DESTS, ROUTES, SOURCES, SPECS};
 use crate::timbre::{Body, Excitation, Formants};
+use crate::tuning::{Scale, Snap};
 use std::{f32::consts::TAU, sync::atomic::Ordering};
 const MAX_DELAY: usize = 8192;
 const POLYPHONY: usize = 12;
@@ -314,6 +315,7 @@ impl Voice {
         lfo2: f32,
         wheel: f32,
         bend: f32,
+        scale: &Scale,
         sr: f32,
     ) -> (f32, f32) {
         if !self.active {
@@ -477,6 +479,15 @@ impl Voice {
         let structure = (p.get(Structure) + mods[7] * 0.5).clamp(0., 1.);
         let ma = (p.get(MorphA) + mods[11] * 0.5 + drift * 0.13).clamp(0., 1.);
         let mb = (p.get(MorphB) + mods[11] * 0.5 - drift * 0.13).clamp(0., 1.);
+        let amount = p.get(ScaleSnap);
+        let base = self.base_frequency;
+        let snap = |tune: f32| {
+            (amount > 0. && !scale.is_empty()).then(|| Snap {
+                scale,
+                amount,
+                pitch: base.log2() + tune / 12.,
+            })
+        };
         let a = self.a.tick(
             input + ca,
             fa,
@@ -489,6 +500,7 @@ impl Voice {
             structure,
             scan,
             position,
+            snap(p.get(TuneA)),
             sr,
         );
         let b = self.b.tick(
@@ -503,6 +515,7 @@ impl Voice {
             structure,
             (1. - scan) * 0.6 + scan * 0.4,
             position,
+            snap(p.get(TuneB)),
             sr,
         );
         let balance = p.get(Balance);
@@ -559,6 +572,8 @@ impl SpaceEffect {
 }
 pub struct Engine {
     tuning: Option<Box<dyn crate::tuning::TuningSource>>,
+    /// The master's scale per channel, read while scale snap is on.
+    scales: [Scale; 16],
     voices: [Voice; VOICES],
     sr: f32,
     counter: u64,
@@ -583,6 +598,7 @@ impl Engine {
     pub fn new(sr: f32) -> Self {
         Self {
             tuning: None,
+            scales: [Scale::EMPTY; 16],
             voices: std::array::from_fn(|i| Voice::new(1337 + i as u32 * 7919)),
             sr,
             counter: 0,
@@ -618,6 +634,15 @@ impl Engine {
         let mut connected = false;
         if let Some(tuning) = &mut self.tuning {
             connected = tuning.connected();
+            let wanted = connected && self.smoothed.get(ScaleSnap) > 0.;
+            for (channel, scale) in self.scales.iter_mut().enumerate() {
+                let channel = channel as u8;
+                if !wanted {
+                    scale.clear();
+                } else if self.voices.iter().any(|v| v.active && v.channel == channel) {
+                    scale.read(tuning.as_mut(), channel);
+                }
+            }
             for voice in self.voices.iter_mut().filter(|voice| voice.active) {
                 voice.base_frequency = crate::tuning::valid_frequency(
                     tuning.frequency(voice.note, voice.channel),
@@ -794,7 +819,15 @@ impl Engine {
         let (mut l, mut r) = (0., 0.);
         let (mut cutoff_mod, mut formant_mod, mut count) = (0., 0., 0.);
         for v in &mut self.voices {
-            let (a, b) = v.tick(p, lfo, lfo2, self.wheel, self.bend, self.sr);
+            let (a, b) = v.tick(
+                p,
+                lfo,
+                lfo2,
+                self.wheel,
+                self.bend,
+                &self.scales[v.channel as usize],
+                self.sr,
+            );
             l += a;
             r += b;
             if v.active {
@@ -1405,6 +1438,102 @@ mod tests {
                 after < before * 1.5,
                 "offset {offset}: {after} after stealing, {before} before"
             );
+        }
+    }
+    /// A stretched 5-tone scale whose size the test can change.
+    struct StretchedScale(Arc<AtomicU32>);
+    impl crate::tuning::TuningSource for StretchedScale {
+        fn frequency(&mut self, note: u8, _: u8) -> f64 {
+            let cents = self.0.load(Ordering::Relaxed) as f64;
+            440. * 2_f64.powf((note as f64 - 69.) * cents / 1200.)
+        }
+        fn should_filter(&mut self, _: u8, _: u8) -> bool {
+            false
+        }
+        fn connected(&mut self) -> bool {
+            self.0.load(Ordering::Relaxed) != 0
+        }
+    }
+    fn stretched() -> (Engine, Arc<AtomicU32>) {
+        let step = Arc::new(AtomicU32::new(245));
+        let mut engine = Engine::new(48000.);
+        engine.tuning = Some(Box::new(StretchedScale(step.clone())));
+        (engine, step)
+    }
+    fn snap_patch(amount: f32) -> Patch {
+        let mut p = struck_patch(2, 8.);
+        p.set(DispersionA, 0.16);
+        p.set(Structure, 1.);
+        p.set(Scan, 0.2);
+        p.set(DecayA, 8.);
+        p.set(Balance, 0.);
+        p.set(ScaleSnap, amount);
+        p
+    }
+    fn render(e: &mut Engine, p: &Patch, blocks: usize) -> Vec<f32> {
+        let shared = Shared::default();
+        let mut out = Vec::new();
+        for _ in 0..blocks {
+            e.refresh_tuning(&shared);
+            out.extend((0..256).map(|_| e.tick(p).0));
+        }
+        out
+    }
+    #[test]
+    fn scale_snap_moves_upper_modes_and_not_the_fundamental() {
+        // The plate's second mode, 667 cents up, and the nearest 245-cent step.
+        let f = 440.;
+        let plate = f * 1.47;
+        let snapped = f * 2_f32.powf(735. / 1200.);
+        let [off, on] = [0., 1.].map(|amount| {
+            let (mut e, _) = stretched();
+            let p = snap_patch(amount);
+            render(&mut e, &p, 8);
+            e.note_on(69, 0.8, 0);
+            render(&mut e, &p, 20);
+            render(&mut e, &p, 188)
+        });
+        assert!(partial(&off, plate) > partial(&off, snapped) * 5.);
+        assert!(partial(&on, snapped) > partial(&on, plate) * 5.);
+        let ratio = partial(&on, f) / partial(&off, f);
+        assert!(
+            (0.9..1.1).contains(&ratio),
+            "fundamental changed by {ratio}"
+        );
+    }
+    #[test]
+    fn scale_snap_does_nothing_at_zero_or_without_a_master() {
+        let play = |e: &mut Engine, amount: f32| {
+            let p = snap_patch(amount);
+            render(e, &p, 4);
+            e.note_on(69, 0.8, 0);
+            render(e, &p, 60)
+        };
+        let reference = play(&mut Engine::new(48000.), 0.);
+        assert_eq!(play(&mut stretched().0, 0.), reference);
+        let (mut offline, step) = stretched();
+        step.store(0, Ordering::Relaxed);
+        assert_eq!(play(&mut offline, 1.), reference);
+        assert_eq!(play(&mut Engine::new(48000.), 1.), reference);
+        assert_ne!(play(&mut stretched().0, 1.), reference);
+    }
+    #[test]
+    fn scale_changes_and_disconnects_make_no_jump() {
+        let (mut e, step) = stretched();
+        let p = snap_patch(1.);
+        render(&mut e, &p, 4);
+        e.note_on(69, 1., 0);
+        let steps = |x: &[f32]| {
+            x.windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .fold(0_f32, f32::max)
+        };
+        render(&mut e, &p, 40);
+        for cents in [100, 171, 0, 245, 100] {
+            let before = steps(&render(&mut e, &p, 4));
+            step.store(cents, Ordering::Relaxed);
+            let after = steps(&render(&mut e, &p, 4));
+            assert!(after < before * 1.2, "{cents}: {after}, before {before}");
         }
     }
     #[test]

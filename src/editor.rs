@@ -1498,11 +1498,12 @@ impl EditorState {
             (MorphB, "B MORPH"),
             (Structure, "STRUCTURE"),
             (Scan, "SCAN"),
+            (ScaleSnap, "SCALE SNAP"),
         ]
         .into_iter()
         .enumerate()
         {
-            self.knob(ui, c, p, id, 473. + i as f32 * 103., 283., 25., label, SAGE);
+            self.knob(ui, c, p, id, 469. + i as f32 * 83., 283., 25., label, SAGE);
         }
         c.mono(
             440.,
