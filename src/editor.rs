@@ -247,6 +247,9 @@ impl Canvas {
 fn value_string(c: Control, p: &Patch) -> String {
     let s = SPECS[c as usize];
     let v = p.get(c);
+    if controls::is_ring_out(c as usize, v) {
+        return "RING OUT".into();
+    }
     match s.unit {
         "%" => format!("{:.0}%", v * 100.),
         "s" => {

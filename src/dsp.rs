@@ -1,5 +1,5 @@
 //! Allocation-free, 12-voice coupled fractional-delay waveguide synthesis.
-use crate::controls::{is_discrete, Control::*, Patch, Shared, DESTS, ROUTES, SOURCES};
+use crate::controls::{is_discrete, Control::*, Patch, Shared, DESTS, ROUTES, SOURCES, SPECS};
 use crate::timbre::{Body, Excitation, Formants};
 use std::{f32::consts::TAU, sync::atomic::Ordering};
 const MAX_DELAY: usize = 8192;
@@ -8,6 +8,20 @@ const POLYPHONY: usize = 12;
 const VOICES: usize = POLYPHONY * 2;
 const STEAL_FADE: f32 = 0.004;
 const SPACE_FADE: f32 = 0.005;
+/// Seconds for the damper to reach the body after note-off, or to lift.
+const DAMPER_CONTACT: f32 = 0.006;
+/// How much faster the damper takes the highs: the extra decay of a partial per
+/// step of its frequency ratio, next to that of the fundamental.
+pub(crate) const DAMPER_HIGHS: f32 = 0.35;
+/// The exciter lifts within Release, but never slower than this.
+const EXCITER_RELEASE: f32 = 0.12;
+/// Release settings from here to the maximum fade the damper away.
+const RING_OUT_FROM: f32 = 6.;
+/// A released voice ends when it stays below this level, about -100 dB.
+const SILENCE: f32 = 0.00001;
+/// Nothing rings longer than this after note-off.
+const RING_LIMIT: f32 = 60.;
+const LIMIT_FADE: f32 = 0.1;
 /// Seconds over which a repeated note's velocity, pressure and timbre envelope
 /// glide to their new values in the modulation routes.
 const RESTRIKE_GLIDE: f32 = 0.004;
@@ -24,7 +38,7 @@ pub(crate) struct Guide {
     lowpass: f32,
     allpass: f32,
     output: f32,
-    tuning_key: [f32; 6],
+    tuning_key: [f32; 7],
     delay_samples: usize,
     fraction: f32,
     tone: f32,
@@ -39,7 +53,7 @@ impl Guide {
             lowpass: 0.,
             allpass: 0.,
             output: 0.,
-            tuning_key: [f32::NAN; 6],
+            tuning_key: [f32::NAN; 7],
             delay_samples: 2,
             fraction: 0.,
             tone: 0.5,
@@ -61,14 +75,33 @@ impl Guide {
         decay: f32,
         damping: f32,
         dispersion: f32,
+        damper: f32,
         material: u8,
         sr: f32,
     ) -> f32 {
-        let key = [frequency, decay, damping, dispersion, material as f32, sr];
+        let key = [
+            frequency,
+            decay,
+            damping,
+            dispersion,
+            damper,
+            material as f32,
+            sr,
+        ];
         if key != self.tuning_key {
             self.tuning_key = key;
             self.tone =
                 (0.98 - damping * 0.83 - if material == 1 { 0.06 } else { 0. }).clamp(0.08, 0.98);
+            if damper > 0. {
+                // Steepen the loop's low-pass so that its fourth harmonic decays at
+                // the damper's rate, whatever the pitch.
+                let w = TAU * frequency.max(8.) / sr;
+                let loss = 6.9078 * damper * DAMPER_HIGHS * 3. / frequency.max(8.);
+                let q = 1. - self.tone;
+                let r = q / (1. - q).powi(2) + 2. * loss / (4. * w).powi(2);
+                let q = (2. * r + 1. - (4. * r + 1.).sqrt()) / (2. * r);
+                self.tone = (1. - q).clamp(0.08, 0.98);
+            }
             self.dispersion_coeff = dispersion * if material == 2 { 0.74 } else { 0.38 };
             // Tune to phase delay at the fundamental, not DC group delay. For the
             // tube this includes the phase of the parallel dry/all-pass branches.
@@ -98,7 +131,7 @@ impl Guide {
             self.fraction =
                 (phase.sin() / ((w - phase).sin() + phase.sin()).max(1e-15)).clamp(0., 1.) as f32;
             self.feedback = 0.001_f32
-                .powf(length as f32 / (sr * decay.max(0.05)))
+                .powf(length as f32 / sr * (decay.max(0.05).recip() + damper))
                 .min(0.9998);
         }
         // Integer indexing prevents the fractional delay from being quantized by
@@ -123,6 +156,11 @@ impl Guide {
         delayed
     }
 }
+/// Strength of the damper for a Release setting; none at the maximum.
+fn damper_rate(release: f32) -> f32 {
+    let max = SPECS[Release as usize].max;
+    ((max - release) / (max - RING_OUT_FROM)).clamp(0., 1.) / release.max(0.01)
+}
 struct Voice {
     a: Body,
     b: Body,
@@ -137,6 +175,7 @@ struct Voice {
     /// Stolen: fading out, no longer counted against the polyphony.
     fading: bool,
     fade: f32,
+    fade_time: f32,
     /// Peak follower of the voice's own output.
     level: f32,
     /// Loudest level of the first strike, for velocity 1.
@@ -146,6 +185,15 @@ struct Voice {
     glide: [f32; 3],
     age: u64,
     env: f32,
+    /// The envelope's level at note-off; the body fades by damping, not by volume.
+    amp: f32,
+    /// The envelope of the continuous exciters.
+    drive: f32,
+    /// Extra decay from the damper, as the inverse of its -60 dB time.
+    damper: f32,
+    damper_press: f32,
+    /// Samples since note-off.
+    released: u32,
     timbre_env: f32,
     random: f32,
     random_target: f32,
@@ -171,12 +219,18 @@ impl Voice {
             active: false,
             fading: false,
             fade: 1.,
+            fade_time: STEAL_FADE,
             level: 0.,
             strike_level: 0.,
             since_strike: 0.,
             glide: [0.; 3],
             age: 0,
             env: 0.,
+            amp: 0.,
+            drive: 0.,
+            damper: 0.,
+            damper_press: 0.,
+            released: 0,
             timbre_env: 1.,
             random: 0.,
             random_target: 0.,
@@ -201,12 +255,18 @@ impl Voice {
         self.active = true;
         self.fading = false;
         self.fade = 1.;
+        self.fade_time = STEAL_FADE;
         self.level = 0.;
         self.strike_level = 0.;
         self.since_strike = 0.;
         self.glide = [0.; 3];
         self.age = age;
         self.env = 0.;
+        self.amp = 0.;
+        self.drive = 0.;
+        self.damper = 0.;
+        self.damper_press = 0.;
+        self.released = 0;
         self.timbre_env = 1.;
         self.random_phase = 1.;
         self.dc_x = 0.;
@@ -239,24 +299,51 @@ impl Voice {
         if !self.active {
             return (0., 0.);
         }
-        let target = if self.gate { 1. } else { 0. };
         if self.fading {
-            self.fade -= (STEAL_FADE * sr).recip();
+            self.fade -= (self.fade_time * sr).recip();
             if self.fade <= 0. {
                 self.active = false;
                 return (0., 0.);
             }
         }
-        let time = if self.gate {
-            p.get(Attack)
+        let approach = |time: f32| 1. - (-1. / (time * sr).max(1.)).exp();
+        let release = p.get(Release);
+        let damper = if self.gate {
+            let attack = approach(p.get(Attack));
+            self.env += (1. - self.env) * attack;
+            self.amp += (1. - self.amp) * attack;
+            self.drive += (1. - self.drive) * attack;
+            self.released = 0;
+            0.
         } else {
-            p.get(Release) / 6.9
+            self.env -= self.env * approach(release / 6.9);
+            self.drive -= self.drive * approach(release.min(EXCITER_RELEASE) / 6.9);
+            self.released += 1;
+            damper_rate(release)
         };
-        self.env += (target - self.env) * (1. - (-1. / (time * sr).max(1.)).exp());
+        // Two stages, so that the damper sets in without a kink in the loop filter.
+        let contact = approach(DAMPER_CONTACT / 2.);
+        self.damper_press += (damper - self.damper_press) * contact;
+        self.damper += (self.damper_press - self.damper) * contact;
+        if (self.damper - damper).abs() <= damper * 0.001 + 0.0001
+            && (self.damper_press - damper).abs() <= damper * 0.001 + 0.0001
+        {
+            self.damper = damper;
+            self.damper_press = damper;
+        }
         self.timbre_env *= (-1. / (sr * p.get(TimbreDecay))).exp();
-        if !self.gate && self.env < 0.00005 {
-            self.active = false;
-            return (0., 0.);
+        if !self.gate {
+            let released = self.released as f32 / sr;
+            let silent = self.level < SILENCE && self.drive < 0.0001 && released > 0.1;
+            if silent || (self.amp == 0. && self.level == 0.) {
+                self.active = false;
+                return (0., 0.);
+            }
+            let limit = (2.5 / damper.max(0.001) + 0.5).min(RING_LIMIT);
+            if released > limit && !self.fading {
+                self.fading = true;
+                self.fade_time = LIMIT_FADE;
+            }
         }
         self.random_phase += p.get(MotionRate) / sr;
         if self.random_phase >= 1. {
@@ -319,7 +406,7 @@ impl Voice {
             p.get(FmRatio),
             index,
             fold,
-            self.env,
+            self.drive,
             self.a.output,
             swell,
             sr,
@@ -348,6 +435,7 @@ impl Voice {
             p.get(DecayA),
             p.get(DampingA),
             p.get(DispersionA),
+            self.damper,
             p.get(MaterialA) as usize,
             ma,
             structure,
@@ -361,6 +449,7 @@ impl Voice {
             p.get(DecayB),
             (p.get(DampingB) + mods[3] * 0.5).clamp(0., 1.),
             p.get(DispersionB),
+            self.damper,
             p.get(MaterialB) as usize,
             mb,
             structure,
@@ -371,11 +460,11 @@ impl Voice {
         let balance = p.get(Balance);
         let ring = (p.get(Ring) + mods[12] * 0.5).clamp(0., 1.);
         let mixed = a * (1. - balance).sqrt() + b * balance.sqrt();
-        let mono = (mixed * (1. - ring * 0.75) + (a * b * 3.).tanh() * ring) * self.env;
+        let mono = (mixed * (1. - ring * 0.75) + (a * b * 3.).tanh() * ring) * self.amp;
         let dc = mono - self.dc_x + 0.995 * self.dc_y;
         self.dc_x = mono;
         self.dc_y = dc;
-        let side = (a - b) * p.get(Width) * 0.25 * self.env;
+        let side = (a - b) * p.get(Width) * 0.25 * self.amp;
         self.level = (dc.abs() + side.abs()).max(self.level * (-1. / (0.05 * sr)).exp());
         if self.since_strike < STRIKE_WINDOW {
             self.since_strike += sr.recip();
@@ -554,6 +643,7 @@ impl Engine {
             });
             if let Some(voice) = stolen {
                 voice.fading = true;
+                voice.fade_time = STEAL_FADE;
                 voice.gate = false;
             }
         }
@@ -584,6 +674,7 @@ impl Engine {
         for v in self.voices.iter_mut().filter(|v| v.channel == channel) {
             v.gate = false;
             v.fading = true;
+            v.fade_time = STEAL_FADE;
         }
         self.flushing = true;
     }
@@ -1034,6 +1125,154 @@ mod tests {
             }
         }
     }
+    /// Amplitude of one frequency in a windowed block.
+    fn partial(x: &[f32], hz: f32) -> f32 {
+        let n = x.len() as f32;
+        let (re, im) = x.iter().enumerate().fold((0., 0.), |(re, im), (i, &x)| {
+            let window = 0.5 - 0.5 * (TAU * i as f32 / n).cos();
+            let phase = TAU * hz * (i as f32 / 48000.);
+            (re + x * window * phase.cos(), im + x * window * phase.sin())
+        });
+        (re * re + im * im).sqrt() / n
+    }
+    fn struck_patch(material: usize, release: f32) -> Patch {
+        let mut p = smooth_patch();
+        for (c, v) in [
+            (Exciter, 0.),
+            (Energy, 0.),
+            (Attack, 0.001),
+            (MaterialA, material as f32),
+            (MaterialB, material as f32),
+            (DampingA, 0.02),
+            (DampingB, 0.02),
+            (DispersionA, 0.),
+            (DispersionB, 0.),
+            (Release, release),
+        ] {
+            p.set(c, v);
+        }
+        p
+    }
+    #[test]
+    fn the_damper_takes_the_highs_first() {
+        for (material, note) in [0, 2, 4].into_iter().flat_map(|m| [(m, 45), (m, 69)]) {
+            // Bright minus dull, over the 0.4 s after note-off or while held.
+            let run = |release: Option<f32>| -> (f32, f32) {
+                let mut e = Engine::new(48000.);
+                let p = struck_patch(material, release.unwrap_or(1.));
+                e.note_on(note, 0.8, 0);
+                let mut block = |n: usize| -> Vec<f32> { (0..n).map(|_| e.tick(&p).0).collect() };
+                block(9600);
+                let first = block(9600);
+                if release.is_some() {
+                    e.note_off(note, 0);
+                }
+                let mut block = |n: usize| -> Vec<f32> { (0..n).map(|_| e.tick(&p).0).collect() };
+                block(9600);
+                let later = block(9600);
+                let f = crate::tuning::equal_temperament(note);
+                let high = f * if material == 4 { 3. } else { 4. };
+                let fell = |hz: f32| 20. * (partial(&first, hz) / partial(&later, hz)).log10();
+                (fell(f), fell(high))
+            };
+            let (held_low, held_high) = run(None);
+            let (low, high) = run(Some(1.));
+            let (damped_low, damped_high) = (low - held_low, high - held_high);
+            eprintln!("{material}/{note}: low {damped_low:.1} dB, high {damped_high:.1} dB");
+            // 0.4 s of a one-second release is 24 dB for the fundamental.
+            assert!((12. ..36.).contains(&damped_low), "low {damped_low}");
+            if material != 4 {
+                assert!(
+                    damped_high > damped_low * 1.3,
+                    "{damped_high}, {damped_low}"
+                );
+            }
+        }
+    }
+    #[test]
+    fn the_longest_release_rings_out_like_a_held_note() {
+        for material in 0..6 {
+            let p = struck_patch(material, 8.);
+            let (mut held, mut released) = (Engine::new(48000.), Engine::new(48000.));
+            held.note_on(57, 0.8, 0);
+            released.note_on(57, 0.8, 0);
+            for i in 0..96000 {
+                if i == 9600 {
+                    released.note_off(57, 0);
+                }
+                let (a, b) = (held.tick(&p).0, released.tick(&p).0);
+                // The envelope stops just short of 1 at note-off.
+                assert!((a - b).abs() < 0.00001, "{material}, sample {i}: {a} {b}");
+            }
+        }
+    }
+    #[test]
+    fn released_voices_end() {
+        let sr = 16000.;
+        for release in [0.03, 1., 5., 7.5, 8.] {
+            for topology in 0..3 {
+                let mut e = Engine::new(sr);
+                let mut p = Patch::default();
+                for (c, v) in [
+                    (Release, release),
+                    (Topology, topology as f32),
+                    (Coupling, 1.),
+                    (DecayA, 12.),
+                    (DecayB, 12.),
+                    (DampingA, 0.),
+                    (DampingB, 0.),
+                    (Force, 1.),
+                    (Energy, 1.),
+                ] {
+                    p.set(c, v);
+                }
+                for note in [30, 60, 90] {
+                    e.note_on(note, 1., 0);
+                }
+                for _ in 0..16000 {
+                    e.tick(&p);
+                }
+                for note in [30, 60, 90] {
+                    e.note_off(note, 0);
+                }
+                let mut seconds = 0.;
+                while active(&e) > 0 && seconds < 70. {
+                    for _ in 0..1600 {
+                        e.tick(&p);
+                    }
+                    seconds += 0.1;
+                }
+                let limit = (2.5 / damper_rate(release).max(0.001) + 0.7).min(60.3);
+                assert!(seconds <= limit, "{release}/{topology}: {seconds} s");
+            }
+        }
+    }
+    #[test]
+    fn note_off_and_damped_repeats_make_no_jump() {
+        for material in 0..6 {
+            for release in [0.03, 0.5, 8.] {
+                let mut p = smooth_patch();
+                // Below the output saturation, which would flatten the steps.
+                p.set(Gain, -36.);
+                p.set(MaterialA, material as f32);
+                p.set(MaterialB, material as f32);
+                p.set(Release, release);
+                let mut e = Engine::new(48000.);
+                e.note_on(45, 1., 0);
+                let mut last = 0.;
+                largest_step(&mut e, &p, 72000, &mut last);
+                let before = largest_step(&mut e, &p, 4800, &mut last);
+                e.note_off(45, 0);
+                let off = largest_step(&mut e, &p, 960, &mut last);
+                e.note_on(45, 1., 0);
+                let on = largest_step(&mut e, &p, 4800, &mut last);
+                assert!(
+                    off < before * 1.3 && on < before * 1.5,
+                    "{material}/{release}: {before}, off {off}, on {on}"
+                );
+            }
+        }
+    }
     #[test]
     fn stealing_a_voice_makes_no_jump() {
         let p = smooth_patch();
@@ -1167,6 +1406,7 @@ mod tuning_tests {
                             12.,
                             0.32,
                             0.8,
+                            0.,
                             material,
                             sr,
                         );

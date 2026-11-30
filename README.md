@@ -40,6 +40,7 @@ The CLAP is checked by an automated smoke test, but hasn't been tried in a CLAP 
 Load **Chromatic Weather**, **Molten Glass**, **Breathing Circuit**, or **Dust Cathedral** and hold a note. These are sustained evolving instruments, with different excitation and resonance behavior. Open **Evolution** to reshape the sound while it plays. Play with MIDI in your DAW or the on-screen keyboard.
 
 - **Instrument:** eight excitation types, two body models, tuning, damping, decay, stereo space and output. Click the circular arrow beside a body name to select another model.
+- **Release:** note-off puts a damper on the bodies, so a note ends like a touched string or bell, highs first. Short values damp harder; the longest, *Ring out*, leaves the bodies alone.
 - **Evolution:** energy, particle density, FM ratio/index, exciter morph, wavefolding, body morph, modal structure, spectral scan, cross-ring modulation, vowel/formant filtering, LFO 2, random-motion rate and the timbre envelope.
 - **Patch Bay:** eight bipolar routes, nine sources and fifteen targets. Use the dropdowns or click a source jack followed by a destination. If every slot is occupied, a new cable replaces slot eight. Zero amount disconnects a route.
 - Drag knobs vertically; Shift gives fine adjustment, double-click resets. The instrument page shows four routing slots at a time; use the ROUTES 1–4 / 5–8 button to switch pages.

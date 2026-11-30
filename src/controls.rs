@@ -216,6 +216,10 @@ pub fn choices(index: usize) -> Option<&'static [&'static str]> {
 pub fn cutoff_hz(value: f32) -> f32 {
     120. * 150_f32.powf(value)
 }
+/// The longest release doesn't damp the body at all.
+pub fn is_ring_out(index: usize, value: f32) -> bool {
+    index == Control::Release as usize && value >= SPECS[index].max - 0.005
+}
 /// A value as the host shows it. `parse_value` reads it back.
 pub fn value_text(index: usize, value: f32) -> String {
     if let Some(names) = choices(index) {
@@ -228,6 +232,9 @@ pub fn value_text(index: usize, value: f32) -> String {
         } else {
             format!("{:.2} kHz", hz / 1000.)
         };
+    }
+    if is_ring_out(index, value) {
+        return "Ring out".into();
     }
     match SPECS[index].unit {
         "%" => format!("{:.1}%", value * 100.),
@@ -247,6 +254,9 @@ pub fn parse_value(index: usize, text: &str) -> Option<f32> {
         if let Some(i) = names.iter().position(|n| n.to_lowercase() == text) {
             return Some(i as f32);
         }
+    }
+    if index == Control::Release as usize && text == "ring out" {
+        return Some(s.max);
     }
     let end = text
         .find(|c: char| !(c.is_ascii_digit() || "+-.".contains(c)))
@@ -598,6 +608,7 @@ mod tests {
             (Route2Amount, -0.32, "-32.0%"),
             (Attack, 0.004, "4.0 ms"),
             (Release, 2.4, "2.40 s"),
+            (Release, 8., "Ring out"),
             (TuneB, 7., "+7.00 st"),
             (Gain, -12., "-12.00 dB"),
             (Cutoff, 1., "18.00 kHz"),
