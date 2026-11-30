@@ -115,54 +115,42 @@ impl ModalBank {
         sum * 0.45
     }
 }
-pub(crate) struct Body {
+/// The resonators of one model, and of the next one it can morph into.
+struct Resonators {
     guide: Guide,
     banks: [ModalBank; 2],
-    models: [usize; 2],
-    pub output: f32,
+    model: usize,
 }
-impl Body {
-    pub fn new() -> Self {
+impl Resonators {
+    fn new() -> Self {
         Self {
             guide: Guide::new(),
             banks: [ModalBank::new(), ModalBank::new()],
-            models: [usize::MAX; 2],
-            output: 0.,
+            model: 0,
         }
     }
-    pub fn reset(&mut self) {
+    fn reset(&mut self) {
         self.guide.reset();
         for b in &mut self.banks {
             b.reset();
         }
-        self.models = [usize::MAX; 2];
-        self.output = 0.;
     }
-    pub fn tick(
+    fn tick(
         &mut self,
         input: f32,
         freq: f32,
         decay: f32,
         damp: f32,
         disp: f32,
-        model: usize,
         morph: f32,
         structure: f32,
         scan: f32,
         position: f32,
         sr: f32,
     ) -> f32 {
-        let chosen = [model.min(5), (model + 1) % 6];
-        let structure = (structure + (disp - 0.16) * 0.6).clamp(0., 1.);
+        let chosen = [self.model, (self.model + 1) % 6];
         let mut outputs = [0.; 2];
         for slot in 0..2 {
-            if self.models[slot] != chosen[slot] {
-                self.banks[slot].reset();
-                if chosen[slot] < 2 && !(slot == 1 && chosen[0] == 0) {
-                    self.guide.reset();
-                }
-                self.models[slot] = chosen[slot];
-            }
             // A zero morph skips the second body; its state resumes from silence.
             if slot == 1 && morph < 0.00001 {
                 continue;
@@ -191,7 +179,75 @@ impl Body {
                 )
             };
         }
-        self.output = (outputs[0] * (1. - morph) + outputs[1] * morph).clamp(-8., 8.);
+        outputs[0] * (1. - morph) + outputs[1] * morph
+    }
+}
+/// Seconds to crossfade from the old model to the new one.
+const MODEL_FADE: f32 = 0.006;
+pub(crate) struct Body {
+    sets: [Resonators; 2],
+    current: usize,
+    started: bool,
+    /// Share of the previous model in the output.
+    fade: f32,
+    pub output: f32,
+}
+impl Body {
+    pub fn new() -> Self {
+        Self {
+            sets: [Resonators::new(), Resonators::new()],
+            current: 0,
+            started: false,
+            fade: 0.,
+            output: 0.,
+        }
+    }
+    pub fn reset(&mut self) {
+        for set in &mut self.sets {
+            set.reset();
+        }
+        self.started = false;
+        self.fade = 0.;
+        self.output = 0.;
+    }
+    pub fn tick(
+        &mut self,
+        input: f32,
+        freq: f32,
+        decay: f32,
+        damp: f32,
+        disp: f32,
+        model: usize,
+        morph: f32,
+        structure: f32,
+        scan: f32,
+        position: f32,
+        sr: f32,
+    ) -> f32 {
+        let model = model.min(5);
+        let structure = (structure + (disp - 0.16) * 0.6).clamp(0., 1.);
+        if !self.started {
+            self.sets[self.current].model = model;
+            self.started = true;
+        } else if self.sets[self.current].model != model && self.fade <= 0. {
+            // A change during a fade waits for the fade to end.
+            self.current = 1 - self.current;
+            self.sets[self.current].reset();
+            self.sets[self.current].model = model;
+            self.fade = 1.;
+        }
+        let mut run = |set: usize| {
+            self.sets[set].tick(
+                input, freq, decay, damp, disp, morph, structure, scan, position, sr,
+            )
+        };
+        let mut output = run(self.current);
+        if self.fade > 0. {
+            let old = run(1 - self.current);
+            output += (old - output) * self.fade;
+            self.fade -= (MODEL_FADE * sr).recip();
+        }
+        self.output = output.clamp(-8., 8.);
         self.output
     }
 }
@@ -413,6 +469,62 @@ mod tests {
         let plate_at_membrane = spectral_power(&a, 220. * 1.59);
         assert!(plate_at_plate > membrane_at_plate * 10.);
         assert!(membrane_at_membrane > plate_at_membrane * 10.);
+    }
+    #[test]
+    fn switching_models_makes_no_jump() {
+        for (from, to) in (0..6).flat_map(|a| (0..6).map(move |b| (a, b))) {
+            for morph in [0., 0.4] {
+                let mut body = Body::new();
+                let mut last = 0.;
+                // A steady tone keeps every body ringing.
+                let mut run = |model: usize, start: usize, count: usize| {
+                    (start..start + count).fold(0_f32, |largest, i| {
+                        let input = (TAU * 110. * i as f32 / 48000.).sin() * 0.05;
+                        let x = body.tick(
+                            input, 110., 3., 0.3, 0., model, morph, 0.5, 0.3, 0.3, 48000.,
+                        );
+                        let step = (x - last).abs();
+                        last = x;
+                        largest.max(step)
+                    })
+                };
+                run(from, 0, 48000);
+                let old = run(from, 48000, 2400);
+                let step = run(to, 50400, 480);
+                run(to, 50880, 48000);
+                // The new body may end up louder; it must still get there smoothly.
+                let new = run(to, 98880, 2400);
+                assert!(
+                    step < old.max(new) * 1.5 + 0.002,
+                    "{from} -> {to}, morph {morph}: step {step}, old {old}, new {new}"
+                );
+            }
+        }
+    }
+    #[test]
+    fn models_automated_faster_than_the_fade_stay_smooth() {
+        let mut body = Body::new();
+        let (mut last, mut steady, mut largest) = (0., 0_f32, 0_f32);
+        for i in 0..48000 * 7 {
+            let input = (TAU * 110. * i as f32 / 48000.).sin() * 0.05;
+            // Each model alone, then all of them in turn.
+            let model = if i < 48000 * 6 {
+                i / 48000
+            } else {
+                i / 100 % 6
+            };
+            let x = body.tick(input, 110., 3., 0.3, 0., model, 0., 0.5, 0.3, 0.3, 48000.);
+            let step = (x - last).abs();
+            last = x;
+            if i < 48000 * 6 {
+                if i % 48000 > 24000 {
+                    steady = steady.max(step);
+                }
+            } else {
+                largest = largest.max(step);
+            }
+        }
+        assert!(largest < steady * 1.5, "{largest}, steady {steady}");
     }
     #[test]
     fn scan_changes_upper_spectrum_without_moving_fundamental() {
