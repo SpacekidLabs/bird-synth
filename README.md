@@ -21,7 +21,7 @@ It installs these two plug-ins and nothing else:
 
 ### What's in the release
 
-The latest release is 0.3.0. This page describes the source on `main`, which is ahead of it. Not in 0.3.0:
+The latest release is 0.3.1. This page describes the source on `main`, which is ahead of it and will become 0.4.0. Not in 0.3.1:
 
 - User presets and Dice
 - Scale snap, and parameter names and units in the host
@@ -29,7 +29,7 @@ The latest release is 0.3.0. This page describes the source on `main`, which is 
 - The damper-style Release, and repeated notes that strike the ringing body
 - Matched levels between exciters, bodies and patches
 
-0.3.0 also has a Settings tab, since removed. To get the rest now, [build from source](#build-from-source).
+0.3.1 also has a Settings tab, since removed. To get the rest now, [build from source](#build-from-source).
 
 ## Tested with
 
@@ -148,4 +148,4 @@ The modal-bank approach follows the general parallel-resonator technique describ
 
 ## License
 
-Copyright (C) 2026 BIRD contributors. GPL-3.0-or-later (version 3 or, at your option, any later version), without any warranty. See [LICENSE](LICENSE). What BIRD is built with is in [THIRD_PARTY.md](THIRD_PARTY.md), and the full licence texts are in [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt). Builds carry both inside each plug-in (0.3.0 does not).
+Copyright (C) 2026 BIRD contributors. GPL-3.0-or-later (version 3 or, at your option, any later version), without any warranty. See [LICENSE](LICENSE). What BIRD is built with is in [THIRD_PARTY.md](THIRD_PARTY.md), and the full licence texts are in [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt). Both are inside each plug-in from 0.3.1 on.
