@@ -7,6 +7,7 @@ const POLYPHONY: usize = 12;
 /// Spare voices let stolen ones fade out while their replacements start at once.
 const VOICES: usize = POLYPHONY * 2;
 const STEAL_FADE: f32 = 0.004;
+const SPACE_FADE: f32 = 0.005;
 
 pub(crate) struct Guide {
     delay: Vec<f32>,
@@ -382,6 +383,9 @@ pub struct Engine {
     lfo2: f32,
     formants: Formants,
     fx: SpaceEffect,
+    /// All sound off fades the reverb out, empties it and fades it back in.
+    flushing: bool,
+    fx_gain: f32,
     filter: [f32; 2],
     pub wheel: f32,
     pub bend: f32,
@@ -403,6 +407,8 @@ impl Engine {
             lfo2: 0.,
             formants: Formants::new(),
             fx: SpaceEffect::new(sr),
+            flushing: false,
+            fx_gain: 1.,
             filter: [0.; 2],
             wheel: 0.,
             bend: 0.,
@@ -450,6 +456,8 @@ impl Engine {
             v.b.reset();
         }
         self.fx.reset();
+        self.flushing = false;
+        self.fx_gain = 1.;
         self.filter = [0.; 2];
         self.lfo = 0.;
         self.lfo2 = 0.;
@@ -511,6 +519,20 @@ impl Engine {
                 v.gate = false;
             }
         }
+    }
+    /// Releases every note of a channel, including those held by the pedal.
+    pub fn all_notes_off(&mut self, channel: u8) {
+        for v in self.voices.iter_mut().filter(|v| v.channel == channel) {
+            v.gate = false;
+        }
+    }
+    /// Fades a channel's voices and the shared reverb to silence.
+    pub fn all_sound_off(&mut self, channel: u8) {
+        for v in self.voices.iter_mut().filter(|v| v.channel == channel) {
+            v.gate = false;
+            v.fading = true;
+        }
+        self.flushing = true;
     }
     pub fn pressure(&mut self, note: Option<u8>, channel: u8, value: f32) {
         for v in &mut self.voices {
@@ -602,7 +624,21 @@ impl Engine {
         let coeff = 1. - (-TAU * hz / self.sr).exp();
         self.filter[0] += coeff * (l - self.filter[0]);
         self.filter[1] += coeff * (r - self.filter[1]);
-        let (wet_l, wet_r) = self.fx.tick(self.filter[0], self.filter[1], p.get(Size));
+        if self.flushing {
+            self.fx_gain -= (SPACE_FADE * self.sr).recip();
+            if self.fx_gain <= 0. {
+                self.fx_gain = 0.;
+                self.fx.reset();
+                self.flushing = false;
+            }
+        } else if self.fx_gain < 1. {
+            self.fx_gain = (self.fx_gain + (SPACE_FADE * self.sr).recip()).min(1.);
+        }
+        let send = self.fx_gain;
+        let (wet_l, wet_r) =
+            self.fx
+                .tick(self.filter[0] * send, self.filter[1] * send, p.get(Size));
+        let (wet_l, wet_r) = (wet_l * send, wet_r * send);
         let mix = p.get(Space);
         let gain = 10_f32.powf(p.get(Gain) / 20.) * 1.8;
         (

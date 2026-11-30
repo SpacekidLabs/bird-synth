@@ -41,6 +41,72 @@ impl Default for Bird {
         }
     }
 }
+impl Bird {
+    fn handle(&mut self, event: NoteEvent<()>) {
+        match event {
+            NoteEvent::NoteOn {
+                note,
+                velocity,
+                channel,
+                ..
+            } => {
+                if channel < 16 && note < 128 {
+                    self.deferred[channel as usize][note as usize] = false;
+                    self.engine.note_on(note, velocity, channel);
+                }
+            }
+            NoteEvent::NoteOff { note, channel, .. } => {
+                if channel < 16 && note < 128 {
+                    if self.sustain[channel as usize] {
+                        self.deferred[channel as usize][note as usize] = true;
+                    } else {
+                        self.engine.note_off(note, channel);
+                    }
+                }
+            }
+            NoteEvent::Choke { note, channel, .. } => self.engine.note_off(note, channel),
+            NoteEvent::PolyPressure {
+                note,
+                channel,
+                pressure,
+                ..
+            } => self.engine.pressure(Some(note), channel, pressure),
+            NoteEvent::MidiChannelPressure {
+                channel, pressure, ..
+            } => self.engine.pressure(None, channel, pressure),
+            NoteEvent::MidiPitchBend { value, .. } => {
+                self.engine.bend = (value * 2. - 1.).clamp(-1., 1.)
+            }
+            NoteEvent::MidiCC {
+                cc, value, channel, ..
+            } => match cc {
+                1 => self.engine.wheel = value,
+                64 if channel < 16 => {
+                    let ch = channel as usize;
+                    self.sustain[ch] = value >= 0.5;
+                    if !self.sustain[ch] {
+                        for note in 0..128 {
+                            if self.deferred[ch][note] {
+                                self.engine.note_off(note as u8, channel);
+                                self.deferred[ch][note] = false;
+                            }
+                        }
+                    }
+                }
+                120 | 123 if channel < 16 => {
+                    self.deferred[channel as usize] = [false; 128];
+                    if cc == 120 {
+                        self.engine.all_sound_off(channel);
+                    } else {
+                        self.engine.all_notes_off(channel);
+                    }
+                }
+                _ => (),
+            },
+            _ => (),
+        }
+    }
+}
 impl Plugin for Bird {
     const NAME: &'static str = "BIRD";
     const VENDOR: &'static str = "Bird Instruments";
@@ -117,65 +183,7 @@ impl Plugin for Bird {
                 if event.timing() > index as u32 {
                     break;
                 }
-                match event {
-                    NoteEvent::NoteOn {
-                        note,
-                        velocity,
-                        channel,
-                        ..
-                    } => {
-                        if channel < 16 && note < 128 {
-                            self.deferred[channel as usize][note as usize] = false;
-                            self.engine.note_on(note, velocity, channel);
-                        }
-                    }
-                    NoteEvent::NoteOff { note, channel, .. } => {
-                        if channel < 16 && note < 128 {
-                            if self.sustain[channel as usize] {
-                                self.deferred[channel as usize][note as usize] = true;
-                            } else {
-                                self.engine.note_off(note, channel);
-                            }
-                        }
-                    }
-                    NoteEvent::Choke { note, channel, .. } => self.engine.note_off(note, channel),
-                    NoteEvent::PolyPressure {
-                        note,
-                        channel,
-                        pressure,
-                        ..
-                    } => self.engine.pressure(Some(note), channel, pressure),
-                    NoteEvent::MidiChannelPressure {
-                        channel, pressure, ..
-                    } => self.engine.pressure(None, channel, pressure),
-                    NoteEvent::MidiPitchBend { value, .. } => {
-                        self.engine.bend = (value * 2. - 1.).clamp(-1., 1.)
-                    }
-                    NoteEvent::MidiCC {
-                        cc, value, channel, ..
-                    } => match cc {
-                        1 => self.engine.wheel = value,
-                        64 if channel < 16 => {
-                            let ch = channel as usize;
-                            self.sustain[ch] = value >= 0.5;
-                            if !self.sustain[ch] {
-                                for note in 0..128 {
-                                    if self.deferred[ch][note] {
-                                        self.engine.note_off(note as u8, channel);
-                                        self.deferred[ch][note] = false;
-                                    }
-                                }
-                            }
-                        }
-                        120 | 123 => {
-                            self.engine.reset();
-                            self.sustain = [false; 16];
-                            self.deferred = [[false; 128]; 16];
-                        }
-                        _ => (),
-                    },
-                    _ => (),
-                }
+                self.handle(event);
                 next = context.next_event();
             }
             let (l, r) = self.engine.tick(&patch);
@@ -216,6 +224,7 @@ nih_export_clap!(Bird);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::controls::{Control, Patch};
     #[test]
     fn host_shows_names_and_units() {
         let params = BirdParams::default();
@@ -230,6 +239,108 @@ mod tests {
         assert_eq!(show("route1_dest"), "FILTER");
         assert_eq!(show("release"), "2.40 s");
         assert_eq!(show("gain"), "-12.00 dB");
+    }
+    fn cc(bird: &mut Bird, channel: u8, cc: u8, value: f32) {
+        bird.handle(NoteEvent::MidiCC {
+            timing: 0,
+            channel,
+            cc,
+            value,
+        });
+    }
+    fn note_on(bird: &mut Bird, channel: u8, note: u8) {
+        bird.handle(NoteEvent::NoteOn {
+            timing: 0,
+            voice_id: None,
+            channel,
+            note,
+            velocity: 0.8,
+        });
+    }
+    /// Peak level and largest step over `samples`.
+    fn run(bird: &mut Bird, patch: &Patch, samples: usize, last: &mut f32) -> (f32, f32) {
+        (0..samples).fold((0_f32, 0_f32), |(peak, step), _| {
+            let x = bird.engine.tick(patch).0;
+            let moved = (x - *last).abs();
+            *last = x;
+            (peak.max(x.abs()), step.max(moved))
+        })
+    }
+    fn playing() -> (Bird, Patch, f32) {
+        let mut bird = Bird::default();
+        // A low, nearly sinusoidal sound in which a jump stands out.
+        let mut patch = crate::controls::legacy_patch();
+        for (c, v) in [
+            (Control::Exciter, 4.),
+            (Control::FmIndex, 0.),
+            (Control::Energy, 1.),
+            (Control::MaterialA, 2.),
+            (Control::MaterialB, 2.),
+            (Control::TuneB, 0.),
+            (Control::Structure, 0.),
+            (Control::Space, 0.6),
+        ] {
+            patch.set(c, v);
+        }
+        bird.engine.bend = 0.3;
+        cc(&mut bird, 0, 1, 0.7);
+        note_on(&mut bird, 0, 40);
+        note_on(&mut bird, 1, 47);
+        let mut last = 0.;
+        run(&mut bird, &patch, 48000, &mut last);
+        (bird, patch, last)
+    }
+    #[test]
+    fn all_notes_off_releases_one_channel_and_keeps_controllers() {
+        let (mut bird, patch, mut last) = playing();
+        let (mut other, _, mut other_last) = playing();
+        cc(&mut bird, 0, 123, 0.);
+        other.handle(NoteEvent::NoteOff {
+            timing: 0,
+            voice_id: None,
+            channel: 0,
+            note: 40,
+            velocity: 0.,
+        });
+        assert_eq!((bird.engine.wheel, bird.engine.bend), (0.7, 0.3));
+        // The tail rings exactly as after an ordinary note-off.
+        let tail = run(&mut bird, &patch, 24000, &mut last);
+        assert_eq!(tail, run(&mut other, &patch, 24000, &mut other_last));
+        assert!(tail.0 > 0.01, "{tail:?}");
+    }
+    #[test]
+    fn all_notes_off_releases_sustained_notes() {
+        let mut bird = Bird::default();
+        let patch = Patch::default();
+        cc(&mut bird, 0, 64, 1.);
+        note_on(&mut bird, 0, 50);
+        bird.handle(NoteEvent::NoteOff {
+            timing: 0,
+            voice_id: None,
+            channel: 0,
+            note: 50,
+            velocity: 0.,
+        });
+        cc(&mut bird, 0, 123, 0.);
+        run(&mut bird, &patch, 48000 * 6, &mut 0.);
+        bird.engine.report_voices(&bird.shared);
+        assert_eq!(bird.shared.voices.load(Ordering::Relaxed), 0);
+        // The pedal is still down, and still holds the next note.
+        assert!(bird.sustain[0]);
+    }
+    #[test]
+    fn all_sound_off_silences_without_a_click() {
+        let (mut bird, patch, mut last) = playing();
+        let (_, before) = run(&mut bird, &patch, 4800, &mut last);
+        cc(&mut bird, 0, 120, 0.);
+        cc(&mut bird, 1, 120, 0.);
+        let (_, step) = run(&mut bird, &patch, 2400, &mut last);
+        assert!(step < before * 1.5, "step {step}, before {before}");
+        let (peak, _) = run(&mut bird, &patch, 48000, &mut last);
+        assert!(peak < 1e-4, "still sounding at {peak}");
+        assert_eq!((bird.engine.wheel, bird.engine.bend), (0.7, 0.3));
+        note_on(&mut bird, 0, 50);
+        assert!(run(&mut bird, &patch, 24000, &mut last).0 > 0.01);
     }
     #[test]
     fn host_defaults_match_the_shared_patch() {
