@@ -19,6 +19,18 @@ It installs these two plug-ins and nothing else:
 
 **To uninstall**, delete those two files and restart your DAW.
 
+### What's in the release
+
+The latest release is 0.3.0. This page describes the source on `main`, which is ahead of it. Not in 0.3.0:
+
+- User presets and Dice
+- Scale snap, and parameter names and units in the host
+- Velocity that shapes brightness, contact and position without routing
+- The damper-style Release, and repeated notes that strike the ringing body
+- Matched levels between exciters, bodies and patches
+
+0.3.0 also has a Settings tab, since removed. To get the rest now, [build from source](#build-from-source).
+
 ## Tested with
 
 | Host | Format | Result |
@@ -108,7 +120,7 @@ cargo run --release --bin render_textures
 scripts/make-pkg.sh
 ```
 
-The macOS bundler creates `dist/BIRD.app`, `dist/BIRD.vst3` and `dist/BIRD.clap` with local ad-hoc signatures for the build machine's architecture. `bundle-macos.py --universal` instead builds only the VST3 and CLAP for Apple Silicon and Intel (both Rust targets must be installed: `rustup target add aarch64-apple-darwin x86_64-apple-darwin`), and `scripts/make-pkg.sh` packages those as `dist/pkg/BIRD-<version>-universal.pkg`. Nothing is notarized. Other platforms require their own packaging and host validation. NIH-plug and the resolved dependency graph are pinned in Cargo.lock. Run `python3 scripts/generate-params.py` after adding controls; existing parameter IDs must stay stable.
+The macOS bundler creates `dist/BIRD.app`, `dist/BIRD.vst3` and `dist/BIRD.clap` with local ad-hoc signatures for the build machine's architecture. `bundle-macos.py --universal` instead builds only the VST3 and CLAP for Apple Silicon and Intel (both Rust targets must be installed: `rustup target add aarch64-apple-darwin x86_64-apple-darwin`), and `scripts/make-pkg.sh` packages those as `dist/pkg/BIRD-<version>-universal.pkg`. Nothing is notarized. Other platforms require their own packaging and host validation. NIH-plug and the resolved dependency graph are pinned in Cargo.lock. Run `python3 scripts/third-party-licenses.py` after changing dependencies and `python3 scripts/generate-params.py` after adding controls; existing parameter IDs must stay stable.
 
 `render_textures` writes eight seven-second held-note demonstrations under `dist/demos/`, reports their audio levels, and times a twelve-voice render. This is an offline performance observation, not a real-time deadline guarantee. It keeps equal temperament for reproducible output.
 
@@ -136,4 +148,4 @@ The modal-bank approach follows the general parallel-resonator technique describ
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE) and [THIRD_PARTY.md](THIRD_PARTY.md).
+Copyright (C) 2026 BIRD contributors. GPL-3.0-or-later (version 3 or, at your option, any later version), without any warranty. See [LICENSE](LICENSE). What BIRD is built with is in [THIRD_PARTY.md](THIRD_PARTY.md), and the full licence texts are in [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt). Builds carry both inside each plug-in (0.3.0 does not).
