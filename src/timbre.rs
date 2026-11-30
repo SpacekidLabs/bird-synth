@@ -5,6 +5,12 @@ use crate::tuning::Snap;
 use std::f32::consts::{PI, TAU};
 
 const MODES: usize = 12;
+/// Level of each exciter alone next to GRAINS, averaged over all bodies
+/// (measured at the default Energy). DUST is raised less than measured, so that
+/// its sparse impulses stay inside the waveguides' limits.
+const EXCITER_LEVEL: [f32; 8] = [0.052, 0.037, 0.4, 0.05, 1.41, 1., 0.2, 2.8];
+/// Output gain that brings a waveguide to the level of a modal body.
+const GUIDE_GAIN: [f32; 2] = [0.14, 0.15];
 const RATIOS: [[f32; MODES]; 6] = [
     [1., 2., 3., 4., 5., 6., 7., 8., 9., 10., 11., 12.],
     [1., 3., 5., 7., 9., 11., 13., 15., 17., 19., 21., 23.],
@@ -147,6 +153,7 @@ impl Resonators {
             b.reset();
         }
     }
+    /// The raw output, and the same at matched levels.
     fn tick(
         &mut self,
         input: f32,
@@ -161,9 +168,10 @@ impl Resonators {
         position: f32,
         snap: Option<Snap>,
         sr: f32,
-    ) -> f32 {
+    ) -> [f32; 2] {
         let chosen = [self.model, (self.model + 1) % 6];
         let mut outputs = [0.; 2];
+        let mut gains = [1.; 2];
         for slot in 0..2 {
             // A zero morph skips the second body; its state resumes from silence.
             if slot == 1 && morph < 0.00001 {
@@ -177,6 +185,7 @@ impl Resonators {
                         input, freq, decay, damp, damper, structure, scan, position, snap, 1, sr,
                     )
                 } else {
+                    gains[slot] = GUIDE_GAIN[chosen[slot]];
                     self.guide.tick(
                         input,
                         freq,
@@ -204,7 +213,8 @@ impl Resonators {
                 )
             };
         }
-        outputs[0] * (1. - morph) + outputs[1] * morph
+        let [a, b] = [outputs[0] * (1. - morph), outputs[1] * morph];
+        [a + b, a * gains[0] + b * gains[1]]
     }
 }
 /// Seconds to crossfade from the old model to the new one.
@@ -215,6 +225,7 @@ pub(crate) struct Body {
     started: bool,
     /// Share of the previous model in the output.
     fade: f32,
+    /// Raw output, which drives the coupling and the bow and reed.
     pub output: f32,
 }
 impl Body {
@@ -271,11 +282,13 @@ impl Body {
         let mut output = run(self.current);
         if self.fade > 0. {
             let old = run(1 - self.current);
-            output += (old - output) * self.fade;
+            for (new, old) in output.iter_mut().zip(old) {
+                *new += (old - *new) * self.fade;
+            }
             self.fade -= (MODEL_FADE * sr).recip();
         }
-        self.output = output.clamp(-8., 8.);
-        self.output
+        self.output = output[0].clamp(-16., 16.);
+        output[1].clamp(-16., 16.)
     }
 }
 #[derive(Clone, Copy, Default)]
@@ -359,6 +372,12 @@ impl Excitation {
         self.rng ^= self.rng << 13;
         self.rng ^= self.rng >> 17;
         self.rng ^= self.rng << 5;
+        let (next, level) = ((mode + 1) % 8, EXCITER_LEVEL);
+        let gain = ((1. - morph) * level[mode.min(7)])
+            .hypot(morph * level[next])
+            .recip();
+        // Bow and reed listen to the body at their own level.
+        let body = body / gain;
         let random = self.rng as f32 / u32::MAX as f32;
         let noise = random * 2. - 1.;
         self.noise_lp += (0.03 + brightness * 0.9) * (noise - self.noise_lp);
@@ -433,14 +452,14 @@ impl Excitation {
                 * swell,
         ];
         self.burst *= (-1. / (sr * (0.002 + position * 0.022) * contact)).exp();
-        let dry = sources[mode.min(7)] * (1. - morph) + sources[(mode + 1) % 8] * morph;
+        let dry = sources[mode.min(7)] * (1. - morph) + sources[next] * morph;
         // Two evaluation points soften folding transients; this is not a claim
         // of a fully band-limited nonlinear exciter.
         let drive = 1. + fold * 22.;
         let shape = |x: f32| x * (1. - fold) + (x * drive).sin() * fold * 0.16;
         let out = (shape((self.previous + dry) * 0.5) + shape(dry)) * 0.5;
         self.previous = dry;
-        out
+        out * gain
     }
 }
 #[derive(Clone, Copy, Default)]

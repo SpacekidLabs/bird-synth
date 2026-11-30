@@ -251,7 +251,7 @@ mod tests {
         assert_eq!(show("material_a"), "Plate");
         assert_eq!(show("route1_dest"), "FILTER");
         assert_eq!(show("release"), "2.40 s");
-        assert_eq!(show("gain"), "-12.00 dB");
+        assert_eq!(show("gain"), "-15.00 dB");
     }
     fn cc(bird: &mut Bird, channel: u8, cc: u8, value: f32) {
         bird.handle(NoteEvent::MidiCC {

@@ -40,7 +40,7 @@ controls! {
     Space, "Space mix", 0., 1., 0.32, "%";
     Size, "Space size", 0., 1., 0.64, "%";
     Width, "Stereo width", 0., 1., 0.74, "%";
-    Gain, "Output gain", -48., 0., -12., "dB";
+    Gain, "Output gain", -48., 0., -15., "dB";
     Attack, "Envelope attack", 0.001, 2., 0.004, "s";
     Release, "Envelope release", 0.03, 8., 2.4, "s";
     LfoRate, "LFO rate", 0.05, 12., 0.28, "Hz";
@@ -378,8 +378,10 @@ pub fn preset(index: usize) -> Patch {
     } else {
         Patch::default()
     };
+    // Gains bring every patch to one loudness; tests/levels.rs keeps it.
     let changes: &[(Control, f32)] = match index {
         1 => &[
+            (Gain, -8.5),
             (Exciter, 4.),
             (MaterialA, 4.),
             (MaterialB, 5.),
@@ -394,13 +396,13 @@ pub fn preset(index: usize) -> Patch {
             (Route5Amount, 0.62),
         ],
         2 => &[
+            (Gain, -12.5),
             (Exciter, 7.),
             (MaterialA, 1.),
             (MaterialB, 3.),
             (Energy, 0.7),
             (ExciterMorph, 0.05),
             (FormantMix, 0.68),
-            (Gain, -20.),
             (Formant, 0.22),
             (Attack, 0.25),
             (Motion, 0.65),
@@ -410,6 +412,7 @@ pub fn preset(index: usize) -> Patch {
             (Fold, 0.12),
         ],
         3 => &[
+            (Gain, -2.5),
             (Exciter, 6.),
             (ExciterMorph, 0.08),
             (Density, 5.),
@@ -427,6 +430,7 @@ pub fn preset(index: usize) -> Patch {
             (MorphB, 0.45),
         ],
         4 => &[
+            (Gain, -17.6),
             (Exciter, 5.),
             (Density, 24.),
             (MaterialA, 3.),
@@ -443,6 +447,7 @@ pub fn preset(index: usize) -> Patch {
             (Ring, 0.14),
         ],
         5 => &[
+            (Gain, -10.2),
             (Exciter, 4.),
             (MaterialA, 0.),
             (MaterialB, 1.),
@@ -454,12 +459,12 @@ pub fn preset(index: usize) -> Patch {
             (FmIndex, 2.8),
             (Fold, 0.24),
             (FormantMix, 0.25),
-            (Gain, -18.),
             (Attack, 0.15),
             (Route5Dest, 10.),
             (Route5Amount, 0.5),
         ],
         6 => &[
+            (Gain, -22.0),
             (Exciter, 6.),
             (Density, 38.),
             (MaterialA, 2.),
@@ -473,9 +478,9 @@ pub fn preset(index: usize) -> Patch {
             (ExciterMorph, 0.4),
             (Space, 0.25),
             (Motion, 0.85),
-            (Gain, -18.),
         ],
         7 => &[
+            (Gain, -11.6),
             (Exciter, 4.),
             (MaterialA, 5.),
             (MaterialB, 4.),
@@ -483,7 +488,6 @@ pub fn preset(index: usize) -> Patch {
             (FmRatio, 1.),
             (FmIndex, 2.),
             (FormantMix, 0.85),
-            (Gain, -16.),
             (Formant, 0.42),
             (Attack, 0.5),
             (Release, 4.),
@@ -494,6 +498,7 @@ pub fn preset(index: usize) -> Patch {
             (Ring, 0.08),
         ],
         9 => &[
+            (Gain, -6.8),
             (Exciter, 3.),
             (MaterialA, 4.),
             (MaterialB, 2.),
@@ -505,6 +510,7 @@ pub fn preset(index: usize) -> Patch {
             (Space, 0.28),
         ],
         10 => &[
+            (Gain, -13.3),
             (Exciter, 1.),
             (MaterialB, 0.),
             (TuneB, 0.),
@@ -514,6 +520,7 @@ pub fn preset(index: usize) -> Patch {
             (Brightness, 0.56),
         ],
         11 => &[
+            (Gain, -14.5),
             (TuneB, 0.),
             (Balance, 0.),
             (Coupling, 0.),
@@ -610,7 +617,7 @@ mod tests {
             (Release, 2.4, "2.40 s"),
             (Release, 8., "Ring out"),
             (TuneB, 7., "+7.00 st"),
-            (Gain, -12., "-12.00 dB"),
+            (Gain, -15., "-15.00 dB"),
             (Cutoff, 1., "18.00 kHz"),
             (FmRatio, 2., "2.00x"),
         ] {

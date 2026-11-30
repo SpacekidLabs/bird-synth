@@ -10,6 +10,8 @@ const VOICES: usize = POLYPHONY * 2;
 const VELOCITY_SOURCE: usize = 1;
 const STEAL_FADE: f32 = 0.004;
 const SPACE_FADE: f32 = 0.005;
+/// The output is linear up to here and saturates smoothly above.
+const KNEE: f32 = 0.5;
 /// At this velocity the built-in velocity response changes nothing.
 const VELOCITY_PIVOT: f32 = 0.8;
 /// Brightness per unit of velocity; as much as the factory route Velocity to
@@ -167,7 +169,7 @@ impl Guide {
         } else {
             dispersed
         };
-        self.delay[self.write] = (excitation + wave * feedback).clamp(-4., 4.);
+        self.delay[self.write] = (excitation + wave * feedback).clamp(-16., 16.);
         self.write = (self.write + 1) % MAX_DELAY;
         self.output = delayed;
         delayed
@@ -534,6 +536,10 @@ impl Voice {
         ((dc + side) * self.fade, (dc - side) * self.fade)
     }
 }
+fn saturate(x: f32) -> f32 {
+    let over = (x.abs() - KNEE).max(0.);
+    (x.abs().min(KNEE) + (1. - KNEE) * (over / (1. - KNEE)).tanh()).copysign(x)
+}
 struct SpaceEffect {
     lines: [Vec<f32>; 4],
     positions: [usize; 4],
@@ -867,8 +873,8 @@ impl Engine {
         let mix = p.get(Space);
         let gain = 10_f32.powf(p.get(Gain) / 20.) * 1.8;
         (
-            ((self.filter[0] * (1. - mix * 0.5) + wet_l * mix) * gain).tanh(),
-            ((self.filter[1] * (1. - mix * 0.5) + wet_r * mix) * gain).tanh(),
+            saturate((self.filter[0] * (1. - mix * 0.5) + wet_l * mix) * gain),
+            saturate((self.filter[1] * (1. - mix * 0.5) + wet_r * mix) * gain),
         )
     }
     pub fn report_sample(&mut self, s: &Shared, l: f32, r: f32) {

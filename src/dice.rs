@@ -243,8 +243,7 @@ mod tests {
                     .map(|c| (c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).sqrt())
                     .fold(0_f32, f32::max);
                 let clipped = out.iter().filter(|x| x.abs() > 0.97).count();
-                // The quietest factory patch, Copper Chimes, reaches 0.0013.
-                let good = loudest > 0.001 && clipped < out.len() / 50;
+                let good = loudest > 0.005 && clipped < out.len() / 50;
                 if !good {
                     eprintln!("roll {roll}, note {note}: rms {loudest:.4}, clipped {clipped}");
                 }

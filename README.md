@@ -130,7 +130,7 @@ For development, `cargo run --release --bin bird` opens BIRD as an app. It isn't
 - `src/parameters.rs`: generated host parameter declarations
 - `src/editor.rs`: native custom egui interface
 - `src/plugin.rs`: VST3/CLAP lifecycle, automation and MIDI
-- `tests/`: pointer/keyboard interaction and audio behavior regressions
+- `tests/`: pointer/keyboard interaction, audio behavior and factory patch levels
 
 The modal-bank approach follows the general parallel-resonator technique described in Julius O. Smith's [Physical Audio Signal Processing](https://www.dsprelated.com/freebooks/pasp/Modal_Expansion.html). Additional implementation references: [Faust physical modelling library](https://faustlibraries.grame.fr/libs/physmodels/), [NIH-plug](https://github.com/robbert-vdh/nih-plug), [egui](https://github.com/emilk/egui), [CPAL](https://github.com/RustAudio/cpal). No upstream model coefficient tables or proprietary assets were copied.
 
