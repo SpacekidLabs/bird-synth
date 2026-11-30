@@ -52,5 +52,10 @@ for suffix, binary, package in bundles:
                 NSPrincipalClass='NSApplication')
     with (contents / 'Info.plist').open('wb') as f:
         plistlib.dump(info, f)
+    # The licences travel with the binary (before signing, so the signature covers them).
+    resources = contents / 'Resources'
+    resources.mkdir()
+    for text in ('LICENSE', 'THIRD_PARTY_LICENSES.txt'):
+        shutil.copy2(root / text, resources / text)
     subprocess.run(['codesign', '--force', '--sign', '-', str(bundle)], check=True)
     print(bundle.relative_to(root))

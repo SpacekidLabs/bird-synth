@@ -8,4 +8,11 @@
 - hound: Apache-2.0. https://github.com/ruuda/hound
 - MTS-ESP client SDK: permissive ODDSound license, vendored at commit f214739b8832e7f297cb9970d0c0efbf783f1462. https://github.com/ODDSound/MTS-ESP. Original sources and license are in `vendor/mts-esp/`; the optional shared libMTS runtime is installed separately.
 
-The lockfile records the complete dependency graph. Upstream source distributions carry their license texts and copyright notices. No proprietary graphics or font files are included; the interface is drawn with egui's bundled fonts and vector geometry.
+The interface uses egui's bundled fonts:
+
+- Ubuntu Light: Ubuntu Font Licence 1.0
+- Noto Emoji: SIL Open Font License 1.1
+- Hack: MIT, with parts under the Bitstream Vera licence
+- emoji-icon-font: MIT
+
+These are the main components. [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) lists every library compiled into the plug-ins, with the licence texts; `scripts/third-party-licenses.py` writes it. eframe and CPAL are used only by the standalone app, which isn't in the installer, and hound only by the demo renderers. No proprietary graphics or font files are included.

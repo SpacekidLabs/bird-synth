@@ -42,6 +42,9 @@ for bundle in "$STAGE/Library/Audio/Plug-Ins/VST3/$NAME.vst3" "$STAGE/Library/Au
   [[ "$archs" == *arm64* && "$archs" == *x86_64* ]] || { echo "error: $bin has only: $archs (run without --skip-build)" >&2; exit 1; }
   plist_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$bundle/Contents/Info.plist")"
   [[ "$plist_version" == "$VERSION" ]] || { echo "error: $bundle is $plist_version, Cargo.toml says $VERSION" >&2; exit 1; }
+  for text in LICENSE THIRD_PARTY_LICENSES.txt; do
+    cmp -s "$text" "$bundle/Contents/Resources/$text" || { echo "error: $bundle has no current $text (run without --skip-build)" >&2; exit 1; }
+  done
   xattr -cr "$bundle"
   codesign --verify "$bundle"
 done
