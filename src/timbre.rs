@@ -344,6 +344,8 @@ impl Excitation {
         env: f32,
         body: f32,
         swell: f32,
+        contact: f32,
+        edge: f32,
         sr: f32,
     ) -> f32 {
         self.rng ^= self.rng << 13;
@@ -401,26 +403,28 @@ impl Excitation {
                 self.rising = false;
             }
         }
-        let burst = self.burst * self.strike;
+        // A longer contact is weaker, so that its energy stays about the same.
+        let burst = self.burst * self.strike / contact.sqrt();
         let sustained = (burst + energy * env).min(1.);
         let sources = [
             raw * (burst * 0.8 + energy * 0.04 * env),
             (raw * 0.025 + (0.12 - body * 0.7).tanh() * 0.07) * env * swell,
             (self.noise_lp * 0.075 + (TAU * self.phase).sin() * 0.009) * env * swell,
             (if self.burst > 0.985 {
-                0.9 * self.strike
+                0.9 * self.strike / contact
             } else {
                 raw * burst * 0.12
             }) + particle * energy * env,
             fm * 0.085 * sustained,
             grains * 2.4 * sustained,
             (particle * 8. + self.noise_lp * texture * 0.06) * sustained,
-            ((TAU * self.phase).sin() + 0.35 * (TAU * self.phase * 3.).sin() - body * 0.1).tanh()
+            ((TAU * self.phase).sin() + 0.35 * edge * (TAU * self.phase * 3.).sin() - body * 0.1)
+                .tanh()
                 * 0.09
                 * env
                 * swell,
         ];
-        self.burst *= (-1. / (sr * (0.002 + position * 0.022))).exp();
+        self.burst *= (-1. / (sr * (0.002 + position * 0.022) * contact)).exp();
         let dry = sources[mode.min(7)] * (1. - morph) + sources[(mode + 1) % 8] * morph;
         // Two evaluation points soften folding transients; this is not a claim
         // of a fully band-limited nonlinear exciter.

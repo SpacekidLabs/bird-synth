@@ -6,8 +6,24 @@ const MAX_DELAY: usize = 8192;
 const POLYPHONY: usize = 12;
 /// Spare voices let stolen ones fade out while their replacements start at once.
 const VOICES: usize = POLYPHONY * 2;
+const VELOCITY_SOURCE: usize = 1;
 const STEAL_FADE: f32 = 0.004;
 const SPACE_FADE: f32 = 0.005;
+/// At this velocity the built-in velocity response changes nothing.
+const VELOCITY_PIVOT: f32 = 0.8;
+/// Brightness per unit of velocity; as much as the factory route Velocity to
+/// Brightness adds, which takes its place.
+const VELOCITY_BRIGHTNESS: f32 = 0.16;
+/// Strike position per unit of velocity: harder is nearer the edge.
+const VELOCITY_POSITION: f32 = -0.12;
+/// Octaves of contact time per unit of velocity: harder is shorter.
+const VELOCITY_CONTACT: f32 = -1.5;
+/// FM index per unit of velocity.
+const VELOCITY_INDEX: f32 = 0.8;
+/// Share of the reed's third harmonic per unit of velocity.
+const VELOCITY_REED: f32 = 0.9;
+/// Cutoff in Hz of the exciter's low-pass for the softest note.
+const SOFTEST_TONE: f32 = 1500.;
 /// Seconds for the damper to reach the body after note-off, or to lift.
 const DAMPER_CONTACT: f32 = 0.006;
 /// How much faster the damper takes the highs: the extra decay of a partial per
@@ -192,6 +208,8 @@ struct Voice {
     /// Extra decay from the damper, as the inverse of its -60 dB time.
     damper: f32,
     damper_press: f32,
+    /// State of the soft-note low-pass on the exciter.
+    tone: f32,
     /// Samples since note-off.
     released: u32,
     timbre_env: f32,
@@ -230,6 +248,7 @@ impl Voice {
             drive: 0.,
             damper: 0.,
             damper_press: 0.,
+            tone: 0.,
             released: 0,
             timbre_env: 1.,
             random: 0.,
@@ -266,6 +285,7 @@ impl Voice {
         self.drive = 0.;
         self.damper = 0.;
         self.damper_press = 0.;
+        self.tone = 0.;
         self.released = 0;
         self.timbre_env = 1.;
         self.random_phase = 1.;
@@ -371,6 +391,7 @@ impl Voice {
             *offset *= glide;
         }
         let mut mods = [0.; DESTS.len()];
+        let mut routed_velocity = [0.; DESTS.len()];
         for route in ROUTES {
             let source = p
                 .get(route[0])
@@ -378,6 +399,9 @@ impl Voice {
                 .clamp(0., (SOURCES.len() - 1) as f32) as usize;
             let dest = p.get(route[1]).round().clamp(0., (DESTS.len() - 1) as f32) as usize;
             mods[dest] += sources[source] * p.get(route[2]);
+            if source == VELOCITY_SOURCE {
+                routed_velocity[dest] += p.get(route[2]);
+            }
         }
         self.filter_mod = mods[4];
         self.formant_mod = mods[14];
@@ -386,11 +410,24 @@ impl Voice {
         let frequency = self.base_frequency * 2_f32.powf(bend * 2. / 12.);
         let fa = frequency * 2_f32.powf((p.get(TuneA) + mods[0] * 2.) / 12.);
         let fb = frequency * 2_f32.powf(p.get(TuneB) / 12.);
-        let brightness = (p.get(Brightness) + mods[1] * 0.5).clamp(0.01, 1.);
-        let position = (p.get(Position) + mods[5] * 0.35).clamp(0.02, 0.98);
+        // A velocity route to the same target replaces the built-in response.
+        let built_in = |amount: f32, routed: f32| (1. - (routed / amount).abs()).max(0.);
+        let bright_share = built_in(VELOCITY_BRIGHTNESS, routed_velocity[1] * 0.5);
+        let position_share = built_in(VELOCITY_POSITION, routed_velocity[5] * 0.35);
+        let accent = sources[VELOCITY_SOURCE] - VELOCITY_PIVOT;
+        let brightness =
+            (p.get(Brightness) + mods[1] * 0.5 + accent * VELOCITY_BRIGHTNESS * bright_share)
+                .clamp(0.01, 1.);
+        let position =
+            (p.get(Position) + mods[5] * 0.35 + accent * VELOCITY_POSITION * position_share)
+                .clamp(0.02, 0.98);
+        let contact = ((self.velocity - VELOCITY_PIVOT) * VELOCITY_CONTACT).exp2();
         let energy = (p.get(Energy) + mods[13] * 0.5).clamp(0., 1.);
         let morph = (p.get(ExciterMorph) + mods[9] * 0.5 + drift * 0.2).clamp(0., 1.);
-        let index = (p.get(FmIndex) + mods[10] * 4. + drift * 1.5).clamp(0., 8.);
+        let index_share = built_in(VELOCITY_INDEX, routed_velocity[10] * 4.);
+        let index =
+            (p.get(FmIndex) + mods[10] * 4. + drift * 1.5 + accent * VELOCITY_INDEX * index_share)
+                .clamp(0., 8.);
         let fold = (p.get(Fold) + mods[8] * 0.5).clamp(0., 1.);
         // Continuous exciters glide to the new velocity; strikes take it at once.
         let swell = (1. + self.glide[0] / self.velocity.max(0.01)).max(0.);
@@ -409,9 +446,20 @@ impl Voice {
             self.drive,
             self.a.output,
             swell,
+            contact,
+            1. + accent * VELOCITY_REED,
             sr,
         ) * p.get(Force)
             * self.velocity;
+        let softness = (-accent / VELOCITY_PIVOT).clamp(0., 1.) * bright_share;
+        let input = if softness > 0. {
+            let hz = SOFTEST_TONE / (softness * softness);
+            self.tone += (1. - (-TAU * hz / sr).exp()) * (input - self.tone);
+            self.tone
+        } else {
+            self.tone = input;
+            input
+        };
         let coupling = (p.get(Coupling) + mods[2] * 0.3).clamp(0., 1.);
         let topology = p.get(Topology).round() as usize;
         let (ca, cb) = match topology {
@@ -1271,6 +1319,71 @@ mod tests {
                     "{material}/{release}: {before}, off {off}, on {on}"
                 );
             }
+        }
+    }
+    /// Steps against level: rises with the share of high frequencies.
+    fn velocity_run(p: &Patch, velocity: f32) -> (f32, f32) {
+        let mut e = Engine::new(48000.);
+        e.note_on(52, velocity, 0);
+        let (mut level, mut steps, mut last) = (0_f64, 0_f64, 0.);
+        for _ in 0..24000 {
+            let x = e.tick(p).0;
+            level += (x * x) as f64;
+            steps += ((x - last) as f64).powi(2);
+            last = x;
+        }
+        (
+            (level / 24000.).sqrt() as f32,
+            (steps / level).sqrt() as f32,
+        )
+    }
+    #[test]
+    fn harder_notes_are_louder_and_brighter_without_routes() {
+        for (exciter, material) in (0..8).flat_map(|x| [(x, 0), (x, 1), (x, 4)]) {
+            // Steady exciters mostly sound the bell's fundamental.
+            if material == 4 && ![0, 3].contains(&exciter) {
+                continue;
+            }
+            let mut p = struck_patch(material, 2.);
+            p.set(Exciter, exciter as f32);
+            p.set(Gain, -36.);
+            p.set(Energy, 0.4);
+            p.set(FmIndex, 2.);
+            p.set(Structure, 0.8);
+            p.set(Scan, 0.7);
+            let runs = [0.2, 0.5, 0.8, 1.].map(|v| velocity_run(&p, v));
+            eprintln!("{exciter}/{material}: {runs:.4?}");
+            // A bell's upper modes are quiet next to its fundamental.
+            let more = if material == 4 { 1.01 } else { 1.1 };
+            for pair in runs.windows(2) {
+                assert!(
+                    pair[1].0 > pair[0].0 * 1.05,
+                    "{exciter}/{material}: {runs:?}"
+                );
+            }
+            assert!(
+                runs[3].1 > runs[0].1 * more,
+                "{exciter}/{material}: {runs:?}"
+            );
+        }
+    }
+    #[test]
+    fn a_velocity_route_replaces_the_built_in_brightness() {
+        // The factory route is as deep as the built-in response, so it adds nothing
+        // on top: only contact and position still follow velocity.
+        let mut routed = struck_patch(0, 2.);
+        routed.set(Route2Source, 1.);
+        routed.set(Route2Dest, 1.);
+        routed.set(Route2Amount, 0.32);
+        let mut unrouted = routed;
+        unrouted.set(Route2Amount, 0.);
+        // The pivot velocity keeps the patch's own brightness, so match it there.
+        let base = routed.get(Brightness) + VELOCITY_PIVOT * VELOCITY_BRIGHTNESS;
+        unrouted.set(Brightness, base);
+        for v in [0.8, 1.] {
+            let (a, b) = (velocity_run(&routed, v), velocity_run(&unrouted, v));
+            assert!((a.0 / b.0 - 1.).abs() < 0.01, "{v}: {a:?} {b:?}");
+            assert!((a.1 / b.1 - 1.).abs() < 0.01, "{v}: {a:?} {b:?}");
         }
     }
     #[test]
