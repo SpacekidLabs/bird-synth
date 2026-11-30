@@ -4,6 +4,9 @@ use crate::timbre::{Body, Excitation, Formants};
 use std::{f32::consts::TAU, sync::atomic::Ordering};
 const MAX_DELAY: usize = 8192;
 const POLYPHONY: usize = 12;
+/// Spare voices let stolen ones fade out while their replacements start at once.
+const VOICES: usize = POLYPHONY * 2;
+const STEAL_FADE: f32 = 0.004;
 
 pub(crate) struct Guide {
     delay: Vec<f32>,
@@ -121,6 +124,11 @@ struct Voice {
     pressure: f32,
     gate: bool,
     active: bool,
+    /// Stolen: fading out, no longer counted against the polyphony.
+    fading: bool,
+    fade: f32,
+    /// Peak follower of the voice's own output.
+    level: f32,
     age: u64,
     env: f32,
     timbre_env: f32,
@@ -146,6 +154,9 @@ impl Voice {
             pressure: 0.,
             gate: false,
             active: false,
+            fading: false,
+            fade: 1.,
+            level: 0.,
             age: 0,
             env: 0.,
             timbre_env: 1.,
@@ -170,6 +181,9 @@ impl Voice {
         self.pressure = 0.;
         self.gate = true;
         self.active = true;
+        self.fading = false;
+        self.fade = 1.;
+        self.level = 0.;
         self.age = age;
         self.env = 0.;
         self.timbre_env = 1.;
@@ -190,6 +204,13 @@ impl Voice {
             return (0., 0.);
         }
         let target = if self.gate { 1. } else { 0. };
+        if self.fading {
+            self.fade -= (STEAL_FADE * sr).recip();
+            if self.fade <= 0. {
+                self.active = false;
+                return (0., 0.);
+            }
+        }
         let time = if self.gate {
             p.get(Attack)
         } else {
@@ -312,7 +333,8 @@ impl Voice {
         self.dc_x = mono;
         self.dc_y = dc;
         let side = (a - b) * p.get(Width) * 0.25 * self.env;
-        (dc + side, dc - side)
+        self.level = (dc.abs() + side.abs()).max(self.level * (-1. / (0.05 * sr)).exp());
+        ((dc + side) * self.fade, (dc - side) * self.fade)
     }
 }
 struct SpaceEffect {
@@ -353,7 +375,7 @@ impl SpaceEffect {
 }
 pub struct Engine {
     tuning: Option<Box<dyn crate::tuning::TuningSource>>,
-    voices: [Voice; POLYPHONY],
+    voices: [Voice; VOICES],
     sr: f32,
     counter: u64,
     lfo: f32,
@@ -454,20 +476,34 @@ impl Engine {
             crate::tuning::equal_temperament(note)
         };
         self.counter += 1;
-        let idx = self
-            .voices
-            .iter()
-            .position(|v| !v.active)
-            .unwrap_or_else(|| {
-                self.voices
-                    .iter()
-                    .enumerate()
-                    .min_by_key(|(_, v)| v.age)
-                    .unwrap()
-                    .0
-            });
+        let idx = self.free_voice();
         self.voices[idx].trigger(note, velocity, channel, self.counter);
         self.voices[idx].base_frequency = frequency;
+    }
+    /// At full polyphony, steals the quietest releasing voice, or else the oldest one.
+    fn free_voice(&mut self) -> usize {
+        let sounding = |v: &&mut Voice| v.active && !v.fading;
+        if self.voices.iter_mut().filter(sounding).count() >= POLYPHONY {
+            let stolen = self.voices.iter_mut().filter(sounding).min_by(|a, b| {
+                a.gate.cmp(&b.gate).then(if a.gate {
+                    a.age.cmp(&b.age)
+                } else {
+                    a.level.total_cmp(&b.level)
+                })
+            });
+            if let Some(voice) = stolen {
+                voice.fading = true;
+                voice.gate = false;
+            }
+        }
+        // With every spare still fading, reuse the one closest to silence.
+        let fading_level = |v: &Voice| if v.active { v.fade * v.level } else { -1. };
+        (0..VOICES)
+            .filter(|&i| !self.voices[i].active || self.voices[i].fading)
+            .min_by(|&a, &b| {
+                fading_level(&self.voices[a]).total_cmp(&fading_level(&self.voices[b]))
+            })
+            .unwrap_or(0)
     }
     pub fn note_off(&mut self, note: u8, channel: u8) {
         for v in &mut self.voices {
@@ -588,7 +624,7 @@ impl Engine {
     }
     pub fn report_voices(&self, s: &Shared) {
         s.voices.store(
-            self.voices.iter().filter(|v| v.active).count() as u32,
+            self.voices.iter().filter(|v| v.active && !v.fading).count() as u32,
             Ordering::Relaxed,
         );
         let mut bits = 0;
@@ -706,6 +742,113 @@ mod tests {
         );
     }
 
+    #[test]
+    fn held_notes_survive_while_releasing_ones_exist() {
+        let mut e = Engine::new(48000.);
+        let mut p = Patch::default();
+        p.set(Release, 8.);
+        for note in 40..52 {
+            e.note_on(note, 0.8, 0);
+        }
+        for _ in 0..4800 {
+            e.tick(&p);
+        }
+        e.note_off(50, 0);
+        for _ in 0..24000 {
+            e.tick(&p);
+        }
+        e.note_off(45, 0);
+        for _ in 0..480 {
+            e.tick(&p);
+        }
+        let sounding = |e: &Engine, note: u8| {
+            e.voices
+                .iter()
+                .any(|v| v.active && !v.fading && v.note == note)
+        };
+        // Whichever of 45 and 50 is quieter goes first, then the other.
+        e.note_on(70, 0.8, 0);
+        e.note_on(71, 0.8, 0);
+        assert!(!sounding(&e, 45) && !sounding(&e, 50));
+        for note in (40..52).filter(|n| ![45, 50].contains(n)) {
+            assert!(sounding(&e, note), "held note {note} was stolen");
+        }
+        // Nothing is releasing any more: now the oldest held note goes.
+        e.note_on(72, 0.8, 0);
+        assert!(!sounding(&e, 40) && sounding(&e, 41));
+    }
+    #[test]
+    fn the_quietest_releasing_voice_is_stolen_first() {
+        let mut e = Engine::new(48000.);
+        let mut p = smooth_patch();
+        p.set(Release, 8.);
+        for note in 40..52 {
+            e.note_on(note, if note == 47 { 0.1 } else { 0.9 }, 0);
+        }
+        for _ in 0..48000 {
+            e.tick(&p);
+        }
+        for note in 40..52 {
+            e.note_off(note, 0);
+        }
+        e.note_on(70, 0.8, 0);
+        let kept = e.voices.iter().filter(|v| v.active && !v.fading);
+        assert!(kept.clone().count() == POLYPHONY);
+        assert!(kept.clone().all(|v| v.note != 47));
+    }
+    /// Largest sample-to-sample step of the left channel.
+    fn largest_step(e: &mut Engine, p: &Patch, samples: usize, previous: &mut f32) -> f32 {
+        (0..samples).fold(0_f32, |largest, _| {
+            let x = e.tick(p).0;
+            let step = (x - *previous).abs();
+            *previous = x;
+            largest.max(step)
+        })
+    }
+    /// A steady, nearly sinusoidal sound in which a jump stands out.
+    fn smooth_patch() -> Patch {
+        let mut p = crate::controls::legacy_patch();
+        for (c, v) in [
+            (Exciter, 4.),
+            (FmIndex, 0.),
+            (Energy, 1.),
+            (MaterialA, 2.),
+            (MaterialB, 2.),
+            (TuneB, 0.),
+            (Coupling, 0.),
+            (Structure, 0.),
+            (Cutoff, 1.),
+            (Space, 0.),
+            (Attack, 0.5),
+        ] {
+            p.set(c, v);
+        }
+        for route in ROUTES {
+            p.set(route[2], 0.);
+        }
+        p
+    }
+    #[test]
+    fn stealing_a_voice_makes_no_jump() {
+        let p = smooth_patch();
+        for offset in 0..8 {
+            let mut e = Engine::new(48000.);
+            e.note_on(40, 1., 0);
+            for note in 41..52 {
+                e.note_on(note, 0.05, 0);
+            }
+            let mut last = 0.;
+            largest_step(&mut e, &p, 96000 + offset * 37, &mut last);
+            let before = largest_step(&mut e, &p, 4800, &mut last);
+            e.note_on(60, 0.05, 0);
+            let after = largest_step(&mut e, &p, 960, &mut last);
+            eprintln!("steal step {after:.5}, before {before:.5}");
+            assert!(
+                after < before * 1.5,
+                "offset {offset}: {after} after stealing, {before} before"
+            );
+        }
+    }
     #[test]
     fn idle_is_silent() {
         let mut e = Engine::new(48000.);

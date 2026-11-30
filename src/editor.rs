@@ -1368,7 +1368,7 @@ impl EditorState {
         );
         for (i, (k, v)) in [
             ("ENGINE", "Waveguides + twelve-mode bodies"),
-            ("POLYPHONY", "12 voices · oldest-voice stealing"),
+            ("POLYPHONY", "12 voices · quietest release stolen first"),
             (
                 "SAMPLE RATE",
                 &format!("{} Hz", s.sample_rate.load(Ordering::Relaxed)),
