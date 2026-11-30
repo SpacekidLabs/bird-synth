@@ -14,6 +14,7 @@ macro_rules! controls {
         #[repr(usize)]
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum Control { $( $id, )* Count }
+        const IDENTS: [&str; Control::Count as usize] = [$(stringify!($id),)*];
         pub const SPECS: [Spec; Control::Count as usize] = [$(Spec { name: $name, min: $min, max: $max, default: $default, unit: $unit },)*];
     }
 }
@@ -90,6 +91,17 @@ controls! {
 
 }
 pub const N: usize = Control::Count as usize;
+/// The stable parameter ID, as generate-params.py writes it: `FmRatio` is `fm_ratio`.
+pub fn param_id(index: usize) -> String {
+    let mut id = String::new();
+    for c in IDENTS[index].chars() {
+        if c.is_ascii_uppercase() && !id.is_empty() {
+            id.push('_');
+        }
+        id.push(c.to_ascii_lowercase());
+    }
+    id
+}
 pub const SOURCES: [&str; 9] = [
     "LFO 1",
     "VELOCITY",
@@ -280,6 +292,12 @@ impl Patch {
         } else {
             s.default
         };
+    }
+    pub fn matches(&self, other: &Patch) -> bool {
+        self.values
+            .iter()
+            .zip(other.values)
+            .all(|(a, b)| (a - b).abs() < 0.00001)
     }
     pub fn normalized(&self, c: Control) -> f32 {
         let s = SPECS[c as usize];

@@ -234,6 +234,7 @@ dependencies = [
  "hound",
  "nih_plug",
  "nih_plug_egui",
+ "serde_json",
 ]
 
 [[package]]

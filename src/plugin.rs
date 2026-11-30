@@ -130,7 +130,10 @@ impl Plugin for Bird {
         let shared = self.shared.clone();
         create_egui_editor(
             self.params.editor.clone(),
-            (EditorState::default(), Gestures::default()),
+            (
+                EditorState::with_library(crate::presets::Library::user()),
+                Gestures::default(),
+            ),
             |_, _| {},
             move |ctx, setter, (state, gestures)| {
                 let mut patch = params.patch();
@@ -341,6 +344,13 @@ mod tests {
         assert_eq!((bird.engine.wheel, bird.engine.bend), (0.7, 0.3));
         note_on(&mut bird, 0, 50);
         assert!(run(&mut bird, &patch, 24000, &mut last).0 > 0.01);
+    }
+    #[test]
+    fn preset_ids_are_the_host_parameter_ids() {
+        let params = BirdParams::default();
+        for (i, (id, _, _)) in params.param_map().iter().enumerate() {
+            assert_eq!(crate::controls::param_id(i), *id);
+        }
     }
     #[test]
     fn host_defaults_match_the_shared_patch() {

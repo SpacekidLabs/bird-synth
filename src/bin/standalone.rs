@@ -2,6 +2,7 @@ use bird::{
     controls::{Patch, Shared},
     dsp::Engine,
     editor::{EditorState, HEIGHT, WIDTH},
+    presets::Library,
 };
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use eframe::icon_data::IconDataExt;
@@ -119,7 +120,7 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |_| {
             Ok(Box::new(App {
-                state: EditorState::default(),
+                state: EditorState::with_library(Library::user()),
                 shared,
                 _stream: stream,
             }))

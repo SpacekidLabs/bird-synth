@@ -2,6 +2,7 @@
 use bird::{
     controls::{Control, Patch, Shared},
     editor::{EditorState, Gestures, ParamHost},
+    presets::Library,
 };
 use nih_plug_egui::egui::*;
 use std::sync::atomic::Ordering;
@@ -202,4 +203,57 @@ fn a_drag_is_one_host_gesture() {
         host.log,
         [("begin", exciter), ("set", exciter), ("end", exciter)]
     );
+}
+
+#[test]
+fn presets_are_saved_replaced_loaded_and_deleted_from_the_menu() {
+    let dir = std::env::temp_dir().join(format!("bird-menu-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ctx = Context::default();
+    let mut state = EditorState::with_library(Library::at(&dir));
+    let mut p = Patch::default();
+    p.set(Control::Brightness, 0.21);
+    let shared = Shared::default();
+    let mut time = 0.;
+    let mut click = |x: f32, y: f32, p: &mut Patch| {
+        let events = [
+            vec![Event::PointerMoved(pos2(x, y))],
+            vec![press(x, y, true)],
+            vec![press(x, y, false)],
+            vec![],
+        ];
+        for events in events {
+            frame(&ctx, &mut state, p, &shared, events, time);
+            time += 0.4;
+        }
+    };
+    click(100., 125., &mut p); // Open the menu
+    click(480., 618., &mut p); // Save sound…
+    click(700., 618., &mut p); // Save
+    assert_eq!(Library::at(&dir).entries.len(), 1);
+    assert_eq!(Library::at(&dir).entries[0].name, "My sound");
+    // Saving again under the same name asks first.
+    p.set(Control::Brightness, 0.83);
+    click(480., 618., &mut p);
+    click(700., 618., &mut p);
+    assert_eq!(
+        Library::at(&dir).entries[0].patch.get(Control::Brightness),
+        0.21
+    );
+    click(700., 618., &mut p); // Replace
+    assert_eq!(
+        Library::at(&dir).entries[0].patch.get(Control::Brightness),
+        0.83
+    );
+    // Another instance, as in another project, loads it.
+    p = Patch::default();
+    click(500., 213., &mut p);
+    assert_eq!(p.get(Control::Brightness), 0.83);
+    click(100., 125., &mut p);
+    click(798., 213., &mut p); // Delete asks first
+    assert_eq!(Library::at(&dir).entries.len(), 1);
+    click(700., 213., &mut p);
+    assert_eq!(Library::at(&dir).entries.len(), 0);
+    assert_eq!(p.get(Control::Brightness), 0.83);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

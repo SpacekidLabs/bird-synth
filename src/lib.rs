@@ -2,6 +2,7 @@ pub mod controls;
 pub mod dsp;
 pub mod editor;
 mod plugin;
+pub mod presets;
 pub use plugin::Bird;
 
 mod parameters;

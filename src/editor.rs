@@ -3,6 +3,7 @@ use crate::controls::{
     self, Control, Patch, Shared, DESTS, EXCITER_NAMES, MODEL_NAMES, PRESET_NAMES, PRESET_TAGS,
     ROUTES, SOURCES, SPECS,
 };
+use crate::presets::{Library, SaveError};
 use nih_plug_egui::egui::{self, *};
 use std::{f32::consts::PI, sync::atomic::Ordering};
 
@@ -17,11 +18,19 @@ const ORANGE: Color32 = Color32::from_rgb(220, 91, 42);
 const SAGE: Color32 = Color32::from_rgb(119, 140, 113);
 const BLUE: Color32 = Color32::from_rgb(106, 144, 163);
 const CREAM: Color32 = Color32::from_rgb(234, 231, 217);
+const HOVER: Color32 = Color32::from_rgb(66, 73, 66);
 
 pub struct EditorState {
     tab: usize,
     preset: usize,
     preset_open: bool,
+    library: Library,
+    /// The loaded user preset; `preset` is the factory patch otherwise.
+    user: Option<usize>,
+    user_page: usize,
+    naming: Option<String>,
+    confirm_replace: bool,
+    confirm_delete: Option<usize>,
     modified: bool,
     help: bool,
     status: String,
@@ -41,6 +50,12 @@ impl Default for EditorState {
             tab: 0,
             preset: 0,
             preset_open: false,
+            library: Library::default(),
+            user: None,
+            user_page: 0,
+            naming: None,
+            confirm_replace: false,
+            confirm_delete: None,
             modified: false,
             help: false,
             status: "Drag a knob to shape your sound. Double-click to reset.".into(),
@@ -56,6 +71,7 @@ impl Default for EditorState {
         }
     }
 }
+const USER_ROWS: usize = 10;
 /// Where the editor sends parameter edits.
 pub trait ParamHost {
     fn begin(&mut self, index: usize);
@@ -238,18 +254,28 @@ fn value_string(c: Control, p: &Patch) -> String {
     }
 }
 impl EditorState {
+    pub fn with_library(library: Library) -> Self {
+        Self {
+            library,
+            ..Self::default()
+        }
+    }
+    fn preset_name(&self) -> &str {
+        match self.user.and_then(|i| self.library.entries.get(i)) {
+            Some(entry) => &entry.name,
+            None => PRESET_NAMES[self.preset],
+        }
+    }
     pub fn draw(&mut self, ctx: &Context, p: &mut Patch, shared: &Shared) {
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
         self.loaded_this_frame = false;
         if p.values != self.last_patch.values {
-            if let Some(index) = (0..PRESET_NAMES.len()).find(|&i| {
-                controls::preset(i)
-                    .values
-                    .iter()
-                    .zip(p.values)
-                    .all(|(a, b)| (a - b).abs() < 0.00001)
-            }) {
+            if let Some(index) = (0..PRESET_NAMES.len()).find(|&i| controls::preset(i).matches(p)) {
                 self.preset = index;
+                self.user = None;
+                self.modified = false;
+            } else if let Some(index) = self.library.find(p) {
+                self.user = Some(index);
                 self.modified = false;
             } else {
                 self.modified = true;
@@ -378,7 +404,11 @@ impl EditorState {
             40.,
             109.,
             8.,
-            "FACTORY COLLECTION",
+            if self.user.is_some() {
+                "YOUR PRESETS"
+            } else {
+                "FACTORY COLLECTION"
+            },
             Color32::from_rgb(152, 165, 149),
         );
         c.text(
@@ -387,7 +417,7 @@ impl EditorState {
             15.,
             format!(
                 "{}{}",
-                PRESET_NAMES[self.preset],
+                self.preset_name(),
                 if self.modified { "  ·" } else { "" }
             ),
             PANEL,
@@ -397,16 +427,14 @@ impl EditorState {
             .clicked()
         {
             self.preset_open = !self.preset_open;
+            self.open_presets();
         }
         c.path(vec![(323., 122.), (327., 126.), (331., 122.)], 1.2, CREAM);
         if c.button(ui, "previous", 346., 108., 28., 34., "‹", true) {
-            self.load_preset(
-                (self.preset + PRESET_NAMES.len() - 1) % PRESET_NAMES.len(),
-                p,
-            );
+            self.step_preset(-1, p);
         }
         if c.button(ui, "next", 377., 108., 28., 34., "›", true) {
-            self.load_preset((self.preset + 1) % PRESET_NAMES.len(), p);
+            self.step_preset(1, p);
         }
         for (i, (x, w, name)) in [
             (432., 114., "INSTRUMENT"),
@@ -434,7 +462,9 @@ impl EditorState {
                 self.preset_open = false;
             }
         }
-        c.mono(878., 112., 8., PRESET_TAGS[self.preset], MUTED);
+        if self.user.is_none() {
+            c.mono(878., 112., 8., PRESET_TAGS[self.preset], MUTED);
+        }
         c.mono(1080., 109., 8., "OUTPUT", MUTED);
         for (row, peak) in [
             s.peak_l.load(Ordering::Relaxed),
@@ -468,41 +498,234 @@ impl EditorState {
     fn load_preset(&mut self, i: usize, p: &mut Patch) {
         self.loaded_this_frame = true;
         self.preset = i;
+        self.user = None;
         *p = controls::preset(i);
         self.modified = false;
         self.preset_open = false;
         self.status = format!("Loaded {}", PRESET_NAMES[i]);
     }
-    fn preset_menu(&mut self, ui: &mut Ui, c: &Canvas, p: &mut Patch) {
-        let panel = Canvas {
-            p: ui
-                .ctx()
-                .layer_painter(LayerId::new(Order::Foreground, Id::new("presets"))),
-            origin: c.origin,
-            s: c.s,
+    fn load_user(&mut self, i: usize, p: &mut Patch) {
+        let Some(entry) = self.library.entries.get(i) else {
+            return;
         };
-        panel.fill(24., 157., 390., 489., 6., INK);
-        panel.mono(41., 173., 9., "EXPLORE THE COLLECTION", SAGE);
+        self.loaded_this_frame = true;
+        *p = entry.patch;
+        self.status = format!("Loaded {}", entry.name);
+        self.user = Some(i);
+        self.modified = false;
+        self.preset_open = false;
+    }
+    /// Factory patches come first, then your own.
+    fn step_preset(&mut self, by: isize, p: &mut Patch) {
+        let factory = PRESET_NAMES.len();
+        let count = factory + self.library.entries.len();
+        let now = self.user.map_or(self.preset, |i| factory + i) as isize;
+        let next = (now + by).rem_euclid(count as isize) as usize;
+        if next < factory {
+            self.load_preset(next, p);
+        } else {
+            self.load_user(next - factory, p);
+        }
+    }
+    fn open_presets(&mut self) {
+        self.naming = None;
+        self.confirm_replace = false;
+        self.confirm_delete = None;
+        let loaded = self.user.and_then(|i| self.library.entries.get(i));
+        let path = loaded.map(|e| e.path.clone());
+        self.library.refresh();
+        self.user = path.and_then(|p| self.library.entries.iter().position(|e| e.path == p));
+        self.user_page = self.user.unwrap_or(0) / USER_ROWS;
+    }
+    fn save_preset(&mut self, p: &Patch) {
+        let Some(name) = self.naming.clone() else {
+            return;
+        };
+        match self.library.save(&name, p, self.confirm_replace) {
+            Ok(index) => {
+                self.status = format!("Saved {}", self.library.entries[index].name);
+                self.user = Some(index);
+                self.user_page = index / USER_ROWS;
+                self.modified = false;
+                self.naming = None;
+                self.confirm_replace = false;
+            }
+            Err(SaveError::Exists) => self.confirm_replace = true,
+            Err(SaveError::NoName) => self.status = "Give the preset a name first.".into(),
+            Err(SaveError::Failed) => self.status = "The preset couldn’t be saved.".into(),
+        }
+    }
+    fn delete_preset(&mut self, i: usize) {
+        let Some(name) = self.library.entries.get(i).map(|e| e.name.clone()) else {
+            return;
+        };
+        self.status = if self.library.delete(i) {
+            format!("Deleted {name}")
+        } else {
+            "The preset couldn’t be deleted.".into()
+        };
+        self.confirm_delete = None;
+        self.user = match self.user {
+            Some(u) if u == i => {
+                // The sound stays, but no longer has a saved copy.
+                self.modified = true;
+                None
+            }
+            Some(u) if u > i => Some(u - 1),
+            user => user,
+        };
+    }
+    fn preset_menu(&mut self, ui: &mut Ui, c: &Canvas, p: &mut Patch) {
+        Area::new(Id::new("presets"))
+            .order(Order::Foreground)
+            .fixed_pos(c.pt(24., 157.))
+            .show(ui.ctx(), |ui| {
+                let panel = Canvas {
+                    p: ui.painter().clone(),
+                    origin: c.origin,
+                    s: c.s,
+                };
+                let c = &panel;
+                // Keeps clicks and drags off the controls below.
+                ui.allocate_rect(c.rect(24., 157., 800., 489.), Sense::click_and_drag());
+                c.fill(24., 157., 800., 489., 6., INK);
+                self.factory_list(ui, c, p);
+                c.line(
+                    (424., 173.),
+                    (424., 630.),
+                    1.,
+                    Color32::from_rgb(63, 72, 62),
+                );
+                self.user_list(ui, c, p);
+            });
+    }
+    fn factory_list(&mut self, ui: &mut Ui, c: &Canvas, p: &mut Patch) {
+        c.mono(41., 173., 9., "EXPLORE THE COLLECTION", SAGE);
         for i in 0..PRESET_NAMES.len() {
             let y = 195. + i as f32 * 36.;
-            let r = ui.interact(
-                panel.rect(32., y, 374., 36.),
-                Id::new(("preset", i)),
-                Sense::click(),
-            );
+            let r = c.hit(ui, ("preset", i), 32., y, 384., 36., Sense::click());
             if r.hovered() {
-                panel.fill(32., y, 374., 36., 4., Color32::from_rgb(66, 73, 66));
+                c.fill(32., y, 384., 36., 4., HOVER);
             }
-            panel.text(
+            let loaded = self.user.is_none() && i == self.preset;
+            c.text(
                 43.,
                 y + 8.,
                 13.,
                 PRESET_NAMES[i],
-                if i == self.preset { ORANGE } else { CREAM },
+                if loaded { ORANGE } else { CREAM },
             );
             if r.clicked() {
                 self.load_preset(i, p);
             }
+        }
+    }
+    fn user_list(&mut self, ui: &mut Ui, c: &Canvas, p: &mut Patch) {
+        c.mono(441., 173., 9., "YOUR PRESETS", SAGE);
+        let count = self.library.entries.len();
+        if count == 0 {
+            c.text(443., 203., 13., "Save a sound and it appears here.", MUTED);
+        }
+        let pages = count.div_ceil(USER_ROWS).max(1);
+        self.user_page = self.user_page.min(pages - 1);
+        let first = self.user_page * USER_ROWS;
+        for (row, i) in (first..count.min(first + USER_ROWS)).enumerate() {
+            let y = 195. + row as f32 * 36.;
+            if self.confirm_delete == Some(i) {
+                c.text(443., y + 8., 13., "Delete this preset file?", ORANGE);
+                if c.button(ui, "delete_yes", 664., y + 5., 70., 26., "DELETE", true) {
+                    self.delete_preset(i);
+                    return;
+                }
+                if c.button(ui, "delete_no", 738., y + 5., 70., 26., "KEEP", true) {
+                    self.confirm_delete = None;
+                }
+                continue;
+            }
+            let r = c.hit(ui, ("user_preset", i), 432., y, 346., 36., Sense::click());
+            let x = c.hit(ui, ("user_delete", i), 780., y, 36., 36., Sense::click());
+            if r.hovered() || x.hovered() {
+                c.fill(432., y, 384., 36., 4., HOVER);
+                c.center(798., y + 18., 15., "×", CREAM);
+            }
+            c.text(
+                443.,
+                y + 8.,
+                13.,
+                &self.library.entries[i].name,
+                if self.user == Some(i) { ORANGE } else { CREAM },
+            );
+            if r.clicked() {
+                self.load_user(i, p);
+            }
+            if x.clicked() {
+                self.confirm_delete = Some(i);
+            }
+        }
+        if pages > 1 {
+            if c.button(ui, "user_back", 441., 562., 28., 24., "‹", true) {
+                self.user_page = (self.user_page + pages - 1) % pages;
+            }
+            let label = format!("{} / {pages}", self.user_page + 1);
+            c.center(494., 574., 10., label, CREAM);
+            if c.button(ui, "user_forward", 519., 562., 28., 24., "›", true) {
+                self.user_page = (self.user_page + 1) % pages;
+            }
+        }
+        c.line(
+            (441., 592.),
+            (807., 592.),
+            1.,
+            Color32::from_rgb(63, 72, 62),
+        );
+        if self.naming.is_some() {
+            self.name_field(ui, c, p);
+            return;
+        }
+        if c.button(ui, "save_as", 432., 602., 110., 32., "SAVE SOUND…", true) {
+            let loaded = self.user.and_then(|i| self.library.entries.get(i));
+            self.naming = Some(match loaded {
+                Some(entry) => entry.name.clone(),
+                None => "My sound".into(),
+            });
+            ui.memory_mut(|m| m.request_focus(Id::new("preset_name")));
+        }
+        if let Some(folder) = self.library.folder() {
+            if c.button(ui, "folder", 690., 602., 118., 32., "SHOW FOLDER", true) {
+                let folder = folder.to_path_buf();
+                std::thread::spawn(move || {
+                    let _ = std::fs::create_dir_all(&folder);
+                    let _ = std::process::Command::new("open").arg(&folder).status();
+                });
+            }
+        }
+    }
+    fn name_field(&mut self, ui: &mut Ui, c: &Canvas, p: &Patch) {
+        let enter = ui.input(|i| i.key_pressed(Key::Enter));
+        if self.confirm_replace {
+            c.text(443., 609., 13., "That name is taken. Replace it?", ORANGE);
+        } else if let Some(name) = &mut self.naming {
+            let field = TextEdit::singleline(name)
+                .id(Id::new("preset_name"))
+                .char_limit(48)
+                .font(FontId::proportional(13. * c.s))
+                .text_color(INK)
+                .background_color(CREAM);
+            ui.put(c.rect(443., 604., 205., 28.), field);
+        }
+        let label = if self.confirm_replace {
+            "REPLACE"
+        } else {
+            "SAVE"
+        };
+        if c.button(ui, "save_name", 664., 602., 70., 32., label, true)
+            || (enter && !self.confirm_replace)
+        {
+            self.save_preset(p);
+        }
+        if c.button(ui, "save_cancel", 738., 602., 70., 32., "CANCEL", true) {
+            self.naming = None;
+            self.confirm_replace = false;
         }
     }
     fn knob(

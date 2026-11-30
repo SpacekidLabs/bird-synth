@@ -44,6 +44,12 @@ Load **Chromatic Weather**, **Molten Glass**, **Breathing Circuit**, or **Dust C
 - **Patch Bay:** eight bipolar routes, nine sources and fifteen targets. Use the dropdowns or click a source jack followed by a destination. If every slot is occupied, a new cable replaces slot eight. Zero amount disconnects a route.
 - Drag knobs vertically; Shift gives fine adjustment, double-click resets. The instrument page shows four routing slots at a time; use the ROUTES 1–4 / 5–8 button to switch pages.
 
+## Presets
+
+Click the preset name to open the menu. **Save sound…** stores the current sound in *Your presets*; saving under a taken name asks before replacing it, and the × on a row deletes its file after asking.
+
+Each preset is one `.birdpreset` file in `~/Library/Audio/Presets/Bird Instruments/BIRD` (**Show folder** opens it). To share one, send the file; to add one, put it in that folder and reopen the menu. Files from older versions load, with new parameters at their defaults.
+
 ## MTS-ESP microtonal tuning
 
 BIRD automatically follows an active MTS-ESP master (for example, MTS-ESP Mini). Install the shared library using the
@@ -113,6 +119,7 @@ For development, `cargo run --release --bin bird` opens BIRD as an app. It isn't
 - `src/dsp.rs`: voices, waveguide tuning, envelopes, signal interaction and processing
 - `src/timbre.rs`: modal banks, particle/FM excitation and formant filter
 - `src/controls.rs`: parameter map and twelve factory patches
+- `src/presets.rs`: user preset files
 - `src/parameters.rs`: generated host parameter declarations
 - `src/editor.rs`: native custom egui interface
 - `src/plugin.rs`: VST3/CLAP lifecycle, automation and MIDI

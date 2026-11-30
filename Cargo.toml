@@ -27,6 +27,7 @@ nih_plug_egui = { git = "https://github.com/robbert-vdh/nih-plug.git", rev = "de
 eframe = { version = "0.31.1", default-features = false, features = ["glow", "default_fonts"], optional = true }
 cpal = { version = "0.15.3", optional = true }
 hound = "3.5.1"
+serde_json = "1.0"
 
 [build-dependencies]
 cc = "1.4.5"
