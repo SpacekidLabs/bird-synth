@@ -3,6 +3,7 @@ use crate::controls::{
     self, Control, Patch, Shared, DESTS, EXCITER_NAMES, MODEL_NAMES, PRESET_NAMES, PRESET_TAGS,
     ROUTES, SOURCES, SPECS,
 };
+use crate::dice::{Dice, SECTION_NAMES};
 use crate::presets::{Library, SaveError};
 use nih_plug_egui::egui::{self, *};
 use std::{f32::consts::PI, sync::atomic::Ordering};
@@ -31,6 +32,10 @@ pub struct EditorState {
     naming: Option<String>,
     confirm_replace: bool,
     confirm_delete: Option<usize>,
+    dice: Option<Dice>,
+    locked: [bool; 4],
+    /// Patches before each roll, oldest first.
+    history: Vec<Patch>,
     modified: bool,
     help: bool,
     status: String,
@@ -56,6 +61,9 @@ impl Default for EditorState {
             naming: None,
             confirm_replace: false,
             confirm_delete: None,
+            dice: None,
+            locked: [false; 4],
+            history: Vec::new(),
             modified: false,
             help: false,
             status: "Drag a knob to shape your sound. Double-click to reset.".into(),
@@ -71,6 +79,7 @@ impl Default for EditorState {
         }
     }
 }
+const HISTORY: usize = 32;
 const USER_ROWS: usize = 10;
 /// Where the editor sends parameter edits.
 pub trait ParamHost {
@@ -407,7 +416,7 @@ impl EditorState {
             if self.user.is_some() {
                 "YOUR PRESETS"
             } else {
-                "FACTORY COLLECTION"
+                PRESET_TAGS[self.preset]
             },
             Color32::from_rgb(152, 165, 149),
         );
@@ -462,9 +471,7 @@ impl EditorState {
                 self.preset_open = false;
             }
         }
-        if self.user.is_none() {
-            c.mono(878., 112., 8., PRESET_TAGS[self.preset], MUTED);
-        }
+        self.dice_buttons(ui, c, p);
         c.mono(1080., 109., 8., "OUTPUT", MUTED);
         for (row, peak) in [
             s.peak_l.load(Ordering::Relaxed),
@@ -503,6 +510,51 @@ impl EditorState {
         self.modified = false;
         self.preset_open = false;
         self.status = format!("Loaded {}", PRESET_NAMES[i]);
+    }
+    fn dice_buttons(&mut self, ui: &mut Ui, c: &Canvas, p: &mut Patch) {
+        let hint = "Random sound. Locked sections and the output level stay.";
+        c.hit(ui, "dice_hint", 784., 108., 58., 34., Sense::hover())
+            .on_hover_text(hint);
+        if c.button(ui, "dice", 784., 108., 58., 34., "DICE", true) {
+            let dice = self.dice.get_or_insert_with(|| {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+                Dice::new(now.map_or(1, |t| t.as_nanos() as u64))
+            });
+            if self.history.len() == HISTORY {
+                self.history.remove(0);
+            }
+            self.history.push(*p);
+            *p = dice.roll(p, self.locked);
+            self.status = "Rolled a new sound. BACK returns to the one before.".into();
+        }
+        if !self.history.is_empty()
+            && c.button(ui, "dice_back", 846., 108., 50., 34., "BACK", false)
+        {
+            if let Some(mut previous) = self.history.pop() {
+                previous.set(Control::Gain, p.get(Control::Gain));
+                *p = previous;
+                self.status = "Back to the sound before the roll.".into();
+            }
+        }
+        c.mono(906., 108., 8., "LOCK", MUTED);
+        for (i, name) in SECTION_NAMES.iter().enumerate() {
+            let x = 904. + i as f32 * 41.;
+            let r = c
+                .hit(ui, ("lock", i), x, 121., 39., 21., Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand);
+            let locked = self.locked[i];
+            c.fill(x, 121., 39., 21., 3., if locked { ORANGE } else { PANEL });
+            c.center(
+                x + 19.5,
+                131.5,
+                8.,
+                *name,
+                if locked { PANEL } else { MUTED },
+            );
+            if r.clicked() {
+                self.locked[i] = !locked;
+            }
+        }
     }
     fn load_user(&mut self, i: usize, p: &mut Patch) {
         let Some(entry) = self.library.entries.get(i) else {

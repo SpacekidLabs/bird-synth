@@ -257,3 +257,38 @@ fn presets_are_saved_replaced_loaded_and_deleted_from_the_menu() {
     assert_eq!(p.get(Control::Brightness), 0.83);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn dice_respects_locks_and_back_restores_the_sound() {
+    let ctx = Context::default();
+    let mut state = EditorState::default();
+    let mut p = Patch::default();
+    let shared = Shared::default();
+    let mut time = 0.;
+    let mut click = |x: f32, y: f32, p: &mut Patch| {
+        let events = [
+            vec![Event::PointerMoved(pos2(x, y))],
+            vec![press(x, y, true)],
+            vec![press(x, y, false)],
+            vec![],
+        ];
+        for events in events {
+            frame(&ctx, &mut state, p, &shared, events, time);
+            time += 0.4;
+        }
+    };
+    click(923., 131., &mut p); // Lock the exciter
+    let before = p;
+    click(812., 125., &mut p);
+    assert_ne!(p.values, before.values);
+    assert_eq!(p.get(Control::Brightness), before.get(Control::Brightness));
+    assert_ne!(p.get(Control::Scan), before.get(Control::Scan));
+    let first = p;
+    click(812., 125., &mut p);
+    p.set(Control::Gain, -20.);
+    click(870., 125., &mut p);
+    assert_eq!(p.get(Control::Gain), -20.);
+    assert_eq!(p.get(Control::Scan), first.get(Control::Scan));
+    click(870., 125., &mut p);
+    assert_eq!(p.get(Control::Scan), before.get(Control::Scan));
+}

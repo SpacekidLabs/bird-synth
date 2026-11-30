@@ -50,6 +50,8 @@ Click the preset name to open the menu. **Save sound…** stores the current sou
 
 Each preset is one `.birdpreset` file in `~/Library/Audio/Presets/Bird Instruments/BIRD` (**Show folder** opens it). To share one, send the file; to add one, put it in that folder and reopen the menu. Files from older versions load, with new parameters at their defaults.
 
+**Dice** rolls a new sound inside musical ranges. The buttons beside it lock the exciter, bodies, motion or output; the output level never changes. **Back** returns to the sound before the roll.
+
 ## MTS-ESP microtonal tuning
 
 BIRD automatically follows an active MTS-ESP master (for example, MTS-ESP Mini). Install the shared library using the
@@ -119,6 +121,7 @@ For development, `cargo run --release --bin bird` opens BIRD as an app. It isn't
 - `src/dsp.rs`: voices, waveguide tuning, envelopes, signal interaction and processing
 - `src/timbre.rs`: modal banks, particle/FM excitation and formant filter
 - `src/controls.rs`: parameter map and twelve factory patches
+- `src/dice.rs`: random patches with locked sections
 - `src/presets.rs`: user preset files
 - `src/parameters.rs`: generated host parameter declarations
 - `src/editor.rs`: native custom egui interface

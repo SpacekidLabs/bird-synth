@@ -1,4 +1,5 @@
 pub mod controls;
+mod dice;
 pub mod dsp;
 pub mod editor;
 mod plugin;
