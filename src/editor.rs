@@ -56,6 +56,48 @@ impl Default for EditorState {
         }
     }
 }
+/// Where the editor sends parameter edits.
+pub trait ParamHost {
+    fn begin(&mut self, index: usize);
+    fn set(&mut self, index: usize, value: f32);
+    fn end(&mut self, index: usize);
+}
+/// Groups the edits made while the pointer is down into one host gesture per
+/// parameter, so a drag is one automation pass and one undo step.
+pub struct Gestures {
+    open: [bool; controls::N],
+}
+impl Default for Gestures {
+    fn default() -> Self {
+        Self {
+            open: [false; controls::N],
+        }
+    }
+}
+impl Gestures {
+    /// Call once per frame with the patch before and after drawing.
+    pub fn apply(
+        &mut self,
+        before: &Patch,
+        after: &Patch,
+        pointer_down: bool,
+        host: &mut impl ParamHost,
+    ) {
+        for i in 0..controls::N {
+            if before.values[i] != after.values[i] {
+                if !self.open[i] {
+                    host.begin(i);
+                    self.open[i] = true;
+                }
+                host.set(i, after.values[i]);
+            }
+            if self.open[i] && !pointer_down {
+                host.end(i);
+                self.open[i] = false;
+            }
+        }
+    }
+}
 struct Canvas {
     p: Painter,
     origin: Pos2,
@@ -717,7 +759,7 @@ impl EditorState {
             1187.,
             465.,
             9.,
-            format!("{:.1}k", 120. * 150_f32.powf(p.get(Cutoff)) / 1000.),
+            format!("{:.1}k", controls::cutoff_hz(p.get(Cutoff)) / 1000.),
             INK,
         );
         c.text(972., 491., 9., "DIFFUSION NETWORK", MUTED);
@@ -1217,7 +1259,7 @@ impl EditorState {
             517.,
             383.,
             311.,
-            &["PARALLEL", "SERIAL", "FEEDBACK"],
+            &controls::TOPOLOGY_NAMES,
         );
         c.text(
             440.,
@@ -1288,16 +1330,7 @@ impl EditorState {
             .collect();
         c.path(pts, 1.6, BLUE);
         self.knob(ui, c, p, Lfo2Rate, 336., 591., 25., "RATE", BLUE);
-        self.selectors(
-            ui,
-            c,
-            p,
-            Lfo2Shape,
-            44.,
-            673.,
-            234.,
-            &["SINE", "TRIANGLE", "SQUARE"],
-        );
+        self.selectors(ui, c, p, Lfo2Shape, 44., 673., 234., &controls::SHAPE_NAMES);
         c.text(440., 513., 18., "The timbre of a gesture.", INK);
         c.fill(440., 548., 236., 98., 4., BG);
         let pts = (0..226)

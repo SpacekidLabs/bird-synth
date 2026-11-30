@@ -122,6 +122,8 @@ pub const MODEL_NAMES: [&str; 6] = ["String", "Tube", "Plate", "Membrane", "Bell
 pub const EXCITER_NAMES: [&str; 8] = [
     "PLUCK", "BOW", "BLOW", "HIT", "FM", "GRAINS", "DUST", "REED",
 ];
+pub const SHAPE_NAMES: [&str; 3] = ["SINE", "TRIANGLE", "SQUARE"];
+pub const TOPOLOGY_NAMES: [&str; 3] = ["PARALLEL", "SERIAL", "FEEDBACK"];
 pub const ROUTES: [[Control; 3]; 8] = [
     [
         Control::Route1Source,
@@ -178,6 +180,83 @@ pub fn is_discrete(index: usize) -> bool {
         || (index >= Route5Source as usize
             && index <= Route8Amount as usize
             && (index - Route5Source as usize) % 3 != 2)
+}
+/// Value names of a discrete control.
+pub fn choices(index: usize) -> Option<&'static [&'static str]> {
+    use Control::*;
+    if !is_discrete(index) {
+        return None;
+    }
+    Some(if index == Exciter as usize {
+        &EXCITER_NAMES
+    } else if index == MaterialA as usize || index == MaterialB as usize {
+        &MODEL_NAMES
+    } else if index == LfoShape as usize || index == Lfo2Shape as usize {
+        &SHAPE_NAMES
+    } else if index == Topology as usize {
+        &TOPOLOGY_NAMES
+    } else if ROUTES.iter().any(|r| r[0] as usize == index) {
+        &SOURCES
+    } else {
+        &DESTS
+    })
+}
+pub fn cutoff_hz(value: f32) -> f32 {
+    120. * 150_f32.powf(value)
+}
+/// A value as the host shows it. `parse_value` reads it back.
+pub fn value_text(index: usize, value: f32) -> String {
+    if let Some(names) = choices(index) {
+        return names[(value.round().max(0.) as usize).min(names.len() - 1)].into();
+    }
+    if index == Control::Cutoff as usize {
+        let hz = cutoff_hz(value);
+        return if hz.round() < 1000. {
+            format!("{hz:.0} Hz")
+        } else {
+            format!("{:.2} kHz", hz / 1000.)
+        };
+    }
+    match SPECS[index].unit {
+        "%" => format!("{:.1}%", value * 100.),
+        "s" if (value * 10000.).round() < 1000. => format!("{:.1} ms", value * 1000.),
+        "s" => format!("{value:.2} s"),
+        "st" => format!("{value:+.2} st"),
+        "x" => format!("{value:.2}x"),
+        "" => format!("{value:.2}"),
+        unit => format!("{value:.2} {unit}"),
+    }
+}
+/// Reads a typed value, with or without its unit. Out-of-range values are clamped.
+pub fn parse_value(index: usize, text: &str) -> Option<f32> {
+    let text = text.trim().to_lowercase();
+    let s = SPECS[index];
+    if let Some(names) = choices(index) {
+        if let Some(i) = names.iter().position(|n| n.to_lowercase() == text) {
+            return Some(i as f32);
+        }
+    }
+    let end = text
+        .find(|c: char| !(c.is_ascii_digit() || "+-.".contains(c)))
+        .unwrap_or(text.len());
+    let number: f32 = text[..end].parse().ok()?;
+    let unit = text[end..].trim();
+    let value = if index == Control::Cutoff as usize {
+        match unit {
+            "khz" | "k" => (number * 1000. / 120.).max(1.).log(150.),
+            "%" => number / 100.,
+            // Below the filter's range in Hz, a bare number is the 0..1 setting.
+            "" if number <= 1. => number,
+            _ => (number / 120.).max(1.).log(150.),
+        }
+    } else {
+        match (s.unit, unit) {
+            ("%", _) => number / 100.,
+            ("s", "ms") => number / 1000.,
+            _ => number,
+        }
+    };
+    value.is_finite().then(|| value.clamp(s.min, s.max))
 }
 #[derive(Clone, Copy)]
 pub struct Patch {
@@ -463,5 +542,56 @@ impl Shared {
         for (a, v) in self.values.iter().zip(patch.values) {
             a.store(v.to_bits(), Ordering::Relaxed);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn value_texts_read_back() {
+        for (i, s) in SPECS.iter().enumerate() {
+            for step in 0..=40 {
+                let mut value = s.min + (s.max - s.min) * step as f32 / 40.;
+                if is_discrete(i) {
+                    value = value.round();
+                }
+                let text = value_text(i, value);
+                let back = parse_value(i, &text).expect(&text);
+                assert!(
+                    (back - value).abs() <= (s.max - s.min) * 0.002 + 0.005,
+                    "{}: {value} -> {text} -> {back}",
+                    s.name
+                );
+                assert_eq!(value_text(i, back), text, "{}", s.name);
+            }
+        }
+    }
+    #[test]
+    fn value_texts_name_choices_and_units() {
+        use Control::*;
+        for (control, value, text) in [
+            (Exciter, 5., "GRAINS"),
+            (MaterialA, 4., "Bell"),
+            (Topology, 2., "FEEDBACK"),
+            (Lfo2Shape, 1., "TRIANGLE"),
+            (Route3Source, 6., "TIMBRE ENV"),
+            (Route8Dest, 14., "FORMANT"),
+            (Route2Amount, -0.32, "-32.0%"),
+            (Attack, 0.004, "4.0 ms"),
+            (Release, 2.4, "2.40 s"),
+            (TuneB, 7., "+7.00 st"),
+            (Gain, -12., "-12.00 dB"),
+            (Cutoff, 1., "18.00 kHz"),
+            (FmRatio, 2., "2.00x"),
+        ] {
+            assert_eq!(value_text(control as usize, value), text);
+        }
+        assert_eq!(parse_value(Exciter as usize, "grains"), Some(5.));
+        assert_eq!(parse_value(Exciter as usize, "3"), Some(3.));
+        assert_eq!(parse_value(Attack as usize, "300 ms"), Some(0.3));
+        assert_eq!(parse_value(Force as usize, "50"), Some(0.5));
+        assert_eq!(parse_value(Gain as usize, "+20 dB"), Some(0.));
+        assert_eq!(parse_value(Gain as usize, "loud"), None);
     }
 }

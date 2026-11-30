@@ -1,7 +1,7 @@
 //! Behavioral regression tests for the actual editor, using egui pointer events.
 use bird::{
     controls::{Control, Patch, Shared},
-    editor::EditorState,
+    editor::{EditorState, Gestures, ParamHost},
 };
 use nih_plug_egui::egui::*;
 use std::sync::atomic::Ordering;
@@ -133,4 +133,73 @@ fn keyboard_press_release_and_focus_loss_update_note_state() {
         |ctx| state.draw(ctx, &mut p, &s),
     );
     assert_eq!(s.keys.load(Ordering::Relaxed), 0);
+}
+
+/// A host that applies edits one frame late, as CLAP and VST3 do.
+#[derive(Default)]
+struct LateHost {
+    log: Vec<(&'static str, usize)>,
+    pending: Vec<(usize, f32)>,
+}
+impl ParamHost for LateHost {
+    fn begin(&mut self, index: usize) {
+        self.log.push(("begin", index));
+    }
+    fn set(&mut self, index: usize, value: f32) {
+        self.log.push(("set", index));
+        self.pending.push((index, value));
+    }
+    fn end(&mut self, index: usize) {
+        self.log.push(("end", index));
+    }
+}
+#[test]
+fn a_drag_is_one_host_gesture() {
+    let ctx = Context::default();
+    let mut state = EditorState::default();
+    let mut gestures = Gestures::default();
+    let mut host = LateHost::default();
+    let mut values = Patch::default();
+    let shared = Shared::default();
+    let mut time = 0.;
+    let mut step = |events: Vec<Event>, host: &mut LateHost| {
+        let before = values;
+        let mut patch = values;
+        frame(&ctx, &mut state, &mut patch, &shared, events, time);
+        time += 0.1;
+        for (i, v) in host.pending.drain(..) {
+            values.values[i] = v;
+        }
+        let down = ctx.input(|i| i.pointer.any_down());
+        gestures.apply(&before, &patch, down, host);
+    };
+    step(vec![], &mut host);
+    let start = vec![Event::PointerMoved(pos2(82., 395.)), press(82., 395., true)];
+    step(start, &mut host);
+    for y in [385., 375., 365., 355.] {
+        step(vec![Event::PointerMoved(pos2(82., y))], &mut host);
+        step(vec![], &mut host);
+    }
+    step(vec![press(82., 355., false)], &mut host);
+    step(vec![], &mut host);
+    let knob = Control::Brightness as usize;
+    let count = |kind: &str| host.log.iter().filter(|l| **l == (kind, knob)).count();
+    assert_eq!((count("begin"), count("end")), (1, 1), "{:?}", host.log);
+    assert!(count("set") >= 4, "{:?}", host.log);
+    assert_eq!(host.log.first(), Some(&("begin", knob)));
+    assert_eq!(host.log.last(), Some(&("end", knob)));
+    assert!(host.log.iter().all(|l| l.1 == knob));
+    // A click sets its parameter in a gesture of its own.
+    host.log.clear();
+    let click = vec![
+        Event::PointerMoved(pos2(220., 260.)),
+        press(220., 260., true),
+    ];
+    step(click, &mut host);
+    step(vec![press(220., 260., false)], &mut host);
+    let exciter = Control::Exciter as usize;
+    assert_eq!(
+        host.log,
+        [("begin", exciter), ("set", exciter), ("end", exciter)]
+    );
 }

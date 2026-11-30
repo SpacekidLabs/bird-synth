@@ -1,8 +1,28 @@
-use crate::{controls::Shared, dsp::Engine, editor::EditorState, parameters::BirdParams};
+use crate::{
+    controls::Shared,
+    dsp::Engine,
+    editor::{EditorState, Gestures, ParamHost},
+    parameters::BirdParams,
+};
 use nih_plug::prelude::*;
 use nih_plug_egui::create_egui_editor;
 use std::sync::{atomic::Ordering, Arc};
 
+struct HostSetter<'a, 'b> {
+    setter: &'a ParamSetter<'b>,
+    params: &'a BirdParams,
+}
+impl ParamHost for HostSetter<'_, '_> {
+    fn begin(&mut self, index: usize) {
+        self.setter.begin_set_parameter(self.params.refs()[index]);
+    }
+    fn set(&mut self, index: usize, value: f32) {
+        self.setter.set_parameter(self.params.refs()[index], value);
+    }
+    fn end(&mut self, index: usize) {
+        self.setter.end_set_parameter(self.params.refs()[index]);
+    }
+}
 pub struct Bird {
     params: Arc<BirdParams>,
     shared: Arc<Shared>,
@@ -44,19 +64,22 @@ impl Plugin for Bird {
         let shared = self.shared.clone();
         create_egui_editor(
             self.params.editor.clone(),
-            EditorState::default(),
+            (EditorState::default(), Gestures::default()),
             |_, _| {},
-            move |ctx, setter, state| {
+            move |ctx, setter, (state, gestures)| {
                 let mut patch = params.patch();
                 let before = patch;
                 state.draw(ctx, &mut patch, &shared);
-                for (i, param) in params.refs().iter().enumerate() {
-                    if before.values[i] != patch.values[i] {
-                        setter.begin_set_parameter(*param);
-                        setter.set_parameter(*param, patch.values[i]);
-                        setter.end_set_parameter(*param);
-                    }
-                }
+                let mut host = HostSetter {
+                    setter,
+                    params: &params,
+                };
+                gestures.apply(
+                    &before,
+                    &patch,
+                    ctx.input(|i| i.pointer.any_down()),
+                    &mut host,
+                );
             },
         )
     }
@@ -193,6 +216,21 @@ nih_export_clap!(Bird);
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn host_shows_names_and_units() {
+        let params = BirdParams::default();
+        let map = params.param_map();
+        let show = |id: &str| {
+            let (_, param, _) = map.iter().find(|(i, _, _)| i == id).unwrap();
+            // SAFETY: `params` outlives the pointer.
+            unsafe { param.normalized_value_to_string(param.default_normalized_value(), true) }
+        };
+        assert_eq!(show("exciter"), "GRAINS");
+        assert_eq!(show("material_a"), "Plate");
+        assert_eq!(show("route1_dest"), "FILTER");
+        assert_eq!(show("release"), "2.40 s");
+        assert_eq!(show("gain"), "-12.00 dB");
+    }
     #[test]
     fn host_defaults_match_the_shared_patch() {
         assert_eq!(
