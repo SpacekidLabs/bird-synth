@@ -259,11 +259,16 @@ struct Grain {
     ratio: f32,
     noise: f32,
 }
+/// Seconds in which a repeated strike reaches its full strength.
+const RESTRIKE_RISE: f32 = 0.001;
 pub(crate) struct Excitation {
     phase: f32,
     fm_phase: f32,
     noise_lp: f32,
     burst: f32,
+    /// How hard the current strike is, next to the first one of the note.
+    strike: f32,
+    rising: bool,
     clock: f32,
     grains: [Grain; 8],
     grain_index: usize,
@@ -277,6 +282,8 @@ impl Excitation {
             fm_phase: 0.,
             noise_lp: 0.,
             burst: 1.,
+            strike: 1.,
+            rising: false,
             clock: 1.,
             grains: [Grain::default(); 8],
             grain_index: 0,
@@ -289,9 +296,18 @@ impl Excitation {
         self.fm_phase = 0.;
         self.noise_lp = 0.;
         self.burst = 1.;
+        self.strike = 1.;
+        self.rising = false;
         self.clock = 1.;
         self.grains = [Grain::default(); 8];
         self.previous = 0.;
+    }
+    /// Strikes again without resetting the oscillators and grains.
+    pub fn restrike(&mut self, strike: f32) {
+        self.burst = (self.burst * self.strike / strike).min(1.);
+        self.strike = strike;
+        self.rising = true;
+        self.clock = 1.;
     }
     pub fn tick(
         &mut self,
@@ -308,6 +324,7 @@ impl Excitation {
         fold: f32,
         env: f32,
         body: f32,
+        swell: f32,
         sr: f32,
     ) -> f32 {
         self.rng ^= self.rng << 13;
@@ -358,22 +375,31 @@ impl Excitation {
         } else {
             0.
         };
-        let sustained = (self.burst + energy * env).min(1.);
+        if self.rising {
+            self.burst += (RESTRIKE_RISE * sr).recip();
+            if self.burst >= 1. {
+                self.burst = 1.;
+                self.rising = false;
+            }
+        }
+        let burst = self.burst * self.strike;
+        let sustained = (burst + energy * env).min(1.);
         let sources = [
-            raw * (self.burst * 0.8 + energy * 0.04 * env),
-            (raw * 0.025 + (0.12 - body * 0.7).tanh() * 0.07) * env,
-            (self.noise_lp * 0.075 + (TAU * self.phase).sin() * 0.009) * env,
+            raw * (burst * 0.8 + energy * 0.04 * env),
+            (raw * 0.025 + (0.12 - body * 0.7).tanh() * 0.07) * env * swell,
+            (self.noise_lp * 0.075 + (TAU * self.phase).sin() * 0.009) * env * swell,
             (if self.burst > 0.985 {
-                0.9
+                0.9 * self.strike
             } else {
-                raw * self.burst * 0.12
+                raw * burst * 0.12
             }) + particle * energy * env,
             fm * 0.085 * sustained,
             grains * 2.4 * sustained,
             (particle * 8. + self.noise_lp * texture * 0.06) * sustained,
             ((TAU * self.phase).sin() + 0.35 * (TAU * self.phase * 3.).sin() - body * 0.1).tanh()
                 * 0.09
-                * env,
+                * env
+                * swell,
         ];
         self.burst *= (-1. / (sr * (0.002 + position * 0.022))).exp();
         let dry = sources[mode.min(7)] * (1. - morph) + sources[(mode + 1) % 8] * morph;

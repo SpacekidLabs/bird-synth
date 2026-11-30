@@ -8,6 +8,15 @@ const POLYPHONY: usize = 12;
 const VOICES: usize = POLYPHONY * 2;
 const STEAL_FADE: f32 = 0.004;
 const SPACE_FADE: f32 = 0.005;
+/// Seconds over which a repeated note's velocity, pressure and timbre envelope
+/// glide to their new values in the modulation routes.
+const RESTRIKE_GLIDE: f32 = 0.004;
+/// A repeated note adds less the louder the body already rings, down to
+/// RESTRIKE_FLOOR at this multiple of the first strike's level.
+const RESTRIKE_LIMIT: f32 = 1.5;
+const RESTRIKE_FLOOR: f32 = 0.15;
+/// Seconds after the first strike in which its level is measured.
+const STRIKE_WINDOW: f32 = 0.5;
 
 pub(crate) struct Guide {
     delay: Vec<f32>,
@@ -130,6 +139,11 @@ struct Voice {
     fade: f32,
     /// Peak follower of the voice's own output.
     level: f32,
+    /// Loudest level of the first strike, for velocity 1.
+    strike_level: f32,
+    since_strike: f32,
+    /// What is left of the old velocity, timbre envelope and pressure after a repeat.
+    glide: [f32; 3],
     age: u64,
     env: f32,
     timbre_env: f32,
@@ -158,6 +172,9 @@ impl Voice {
             fading: false,
             fade: 1.,
             level: 0.,
+            strike_level: 0.,
+            since_strike: 0.,
+            glide: [0.; 3],
             age: 0,
             env: 0.,
             timbre_env: 1.,
@@ -185,12 +202,30 @@ impl Voice {
         self.fading = false;
         self.fade = 1.;
         self.level = 0.;
+        self.strike_level = 0.;
+        self.since_strike = 0.;
+        self.glide = [0.; 3];
         self.age = age;
         self.env = 0.;
         self.timbre_env = 1.;
         self.random_phase = 1.;
         self.dc_x = 0.;
         self.dc_y = 0.;
+    }
+    /// Excites the ringing body again.
+    fn restrike(&mut self, velocity: f32, age: u64) {
+        let velocity = velocity.clamp(0., 1.);
+        let ringing = self.level / (self.strike_level * RESTRIKE_LIMIT).max(1e-9);
+        self.excitation
+            .restrike((1. - ringing * ringing).clamp(RESTRIKE_FLOOR, 1.));
+        self.glide[0] += self.velocity - velocity;
+        self.glide[1] += self.timbre_env - 1.;
+        self.glide[2] += self.pressure;
+        self.velocity = velocity;
+        self.timbre_env = 1.;
+        self.pressure = 0.;
+        self.gate = true;
+        self.age = age;
     }
     fn tick(
         &mut self,
@@ -235,15 +270,19 @@ impl Voice {
             (self.random_target - self.random) * (1. - (-8. * p.get(MotionRate) / sr).exp());
         let sources = [
             lfo,
-            self.velocity,
+            self.velocity + self.glide[0],
             self.env,
             wheel,
             lfo2,
             self.random,
-            self.timbre_env,
+            self.timbre_env + self.glide[1],
             (self.note as f32 - 60.) / 48.,
-            self.pressure,
+            self.pressure + self.glide[2],
         ];
+        let glide = (-1. / (RESTRIKE_GLIDE / 4. * sr)).exp();
+        for offset in &mut self.glide {
+            *offset *= glide;
+        }
         let mut mods = [0.; DESTS.len()];
         for route in ROUTES {
             let source = p
@@ -266,6 +305,8 @@ impl Voice {
         let morph = (p.get(ExciterMorph) + mods[9] * 0.5 + drift * 0.2).clamp(0., 1.);
         let index = (p.get(FmIndex) + mods[10] * 4. + drift * 1.5).clamp(0., 8.);
         let fold = (p.get(Fold) + mods[8] * 0.5).clamp(0., 1.);
+        // Continuous exciters glide to the new velocity; strikes take it at once.
+        let swell = (1. + self.glide[0] / self.velocity.max(0.01)).max(0.);
         let input = self.excitation.tick(
             p.get(Exciter) as usize,
             morph,
@@ -280,6 +321,7 @@ impl Voice {
             fold,
             self.env,
             self.a.output,
+            swell,
             sr,
         ) * p.get(Force)
             * self.velocity;
@@ -335,6 +377,10 @@ impl Voice {
         self.dc_y = dc;
         let side = (a - b) * p.get(Width) * 0.25 * self.env;
         self.level = (dc.abs() + side.abs()).max(self.level * (-1. / (0.05 * sr)).exp());
+        if self.since_strike < STRIKE_WINDOW {
+            self.since_strike += sr.recip();
+            self.strike_level = self.strike_level.max(self.level / self.velocity.max(0.01));
+        }
         ((dc + side) * self.fade, (dc - side) * self.fade)
     }
 }
@@ -484,8 +530,15 @@ impl Engine {
             crate::tuning::equal_temperament(note)
         };
         self.counter += 1;
-        let idx = self.free_voice();
-        self.voices[idx].trigger(note, velocity, channel, self.counter);
+        let same = |v: &Voice| v.active && !v.fading && v.note == note && v.channel == channel;
+        let idx = if let Some(idx) = self.voices.iter().position(same) {
+            self.voices[idx].restrike(velocity, self.counter);
+            idx
+        } else {
+            let idx = self.free_voice();
+            self.voices[idx].trigger(note, velocity, channel, self.counter);
+            idx
+        };
         self.voices[idx].base_frequency = frequency;
     }
     /// At full polyphony, steals the quietest releasing voice, or else the oldest one.
@@ -863,6 +916,123 @@ mod tests {
             p.set(route[2], 0.);
         }
         p
+    }
+    fn active(e: &Engine) -> usize {
+        e.voices.iter().filter(|v| v.active).count()
+    }
+    #[test]
+    fn repeated_notes_share_one_voice_and_keep_ringing() {
+        let mut p = crate::controls::legacy_patch();
+        for (c, v) in [(Exciter, 3.), (MaterialA, 4.), (Space, 0.), (DecayA, 8.)] {
+            p.set(c, v);
+        }
+        for gate in [true, false] {
+            let mut e = Engine::new(48000.);
+            e.note_on(60, 1., 0);
+            let peak = |e: &mut Engine, n: usize| {
+                (0..n).fold(0_f32, |m, _| {
+                    e.tick(&p);
+                    m.max(e.voices.iter().map(|v| v.level).fold(0., f32::max))
+                })
+            };
+            let first = peak(&mut e, 24000);
+            if !gate {
+                e.note_off(60, 0);
+                peak(&mut e, 480);
+            }
+            let ringing = peak(&mut e, 1);
+            e.note_on(60, 0.3, 0);
+            assert_eq!(active(&e), 1);
+            assert!(e.voices[0].gate);
+            let after = peak(&mut e, 12000);
+            assert!(after >= ringing * 0.99, "{after} after {ringing}, {first}");
+            // Other channels and notes get voices of their own.
+            e.note_on(60, 0.3, 1);
+            e.note_on(61, 0.3, 0);
+            assert_eq!(active(&e), 3);
+        }
+    }
+    #[test]
+    fn a_repeat_adds_energy_and_fast_repeats_stay_bounded() {
+        for (exciter, material) in (0..8).flat_map(|x| (0..6).map(move |m| (x, m))) {
+            let mut p = smooth_patch();
+            for (c, v) in [
+                (Exciter, exciter as f32),
+                (MaterialA, material as f32),
+                (MaterialB, material as f32),
+                (FmIndex, 2.),
+                (Energy, 0.3),
+                (Attack, 0.004),
+                (DecayA, 12.),
+                (DecayB, 12.),
+                (DampingA, 0.05),
+                (DampingB, 0.05),
+            ] {
+                p.set(c, v);
+            }
+            let peak = |e: &mut Engine, n: usize| {
+                (0..n).fold(0_f32, |m, _| {
+                    e.tick(&p);
+                    m.max(e.voices[0].level)
+                })
+            };
+            let mut e = Engine::new(48000.);
+            e.note_on(60, 1., 0);
+            peak(&mut e, 48000);
+            // One strike, with the continuous part given as long to build up.
+            let mut held = Engine::new(48000.);
+            held.note_on(60, 1., 0);
+            let single = peak(&mut held, 48000 * 3);
+            let mut roll = 0_f32;
+            for _ in 0..40 {
+                e.note_on(60, 1., 0);
+                roll = roll.max(peak(&mut e, 2400));
+            }
+            assert_eq!(active(&e), 1);
+            assert!(
+                roll < single * 2.5,
+                "{exciter}/{material}: {single} -> {roll}"
+            );
+            // Continuous exciters have no strike to add.
+            if ![1, 2, 7].contains(&exciter) {
+                let mut once = Engine::new(48000.);
+                once.note_on(60, 1., 0);
+                peak(&mut once, 60000);
+                once.note_off(60, 0);
+                let mut twice = Engine::new(48000.);
+                twice.note_on(60, 1., 0);
+                peak(&mut twice, 60000);
+                twice.note_on(60, 1., 0);
+                let (a, b) = (peak(&mut once, 4800), peak(&mut twice, 4800));
+                assert!(b > a * 1.02, "{exciter}/{material}: {a} -> {b}");
+            }
+        }
+    }
+    #[test]
+    fn repeating_a_note_makes_no_jump() {
+        // Every timbre route that could leap with a new velocity or envelope.
+        for dest in [1., 5., 7., 8., 10., 11., 12.] {
+            for source in [1., 6., 8.] {
+                let mut p = smooth_patch();
+                p.set(Exciter, 4.);
+                p.set(Energy, 0.6);
+                p.set(Attack, 0.004);
+                p.set(Route1Source, source);
+                p.set(Route1Dest, dest);
+                p.set(Route1Amount, 0.8);
+                let mut e = Engine::new(48000.);
+                e.note_on(40, 0.9, 0);
+                e.pressure(None, 0, 0.8);
+                let mut last = 0.;
+                let before = largest_step(&mut e, &p, 48000, &mut last);
+                e.note_on(40, 0.5, 0);
+                let after = largest_step(&mut e, &p, 2400, &mut last);
+                assert!(
+                    after < before * 1.3,
+                    "source {source}, dest {dest}: {after}, before {before}"
+                );
+            }
+        }
     }
     #[test]
     fn stealing_a_voice_makes_no_jump() {
