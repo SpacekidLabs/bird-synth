@@ -31,6 +31,11 @@ hound = "3.5.1"
 [build-dependencies]
 cc = "1.4.5"
 
+# The DSP and drawing code passes many plain numbers and indexes parallel arrays on purpose.
+[lints.clippy]
+too_many_arguments = "allow"
+needless_range_loop = "allow"
+
 [profile.release]
 lto = "thin"
 strip = "symbols"

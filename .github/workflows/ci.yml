@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push replaces a run still in progress (macOS minutes are expensive while the repo is private).
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      # Pinned: newer Rust versions add warnings, and clippy runs with -D warnings. Raise it on purpose.
+      - uses: dtolnay/rust-toolchain@1.96.1
+        with:
+          components: rustfmt, clippy
+      # Caches ~/.cargo and target/.
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - name: Check src/parameters.rs is what generate-params.py makes
+        run: |
+          /usr/bin/python3 scripts/generate-params.py
+          rustfmt --edition 2021 src/parameters.rs
+          git diff --exit-code -- src/parameters.rs
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - name: Build the bundles and run the CLAP smoke host
+        run: |
+          cargo build --locked --release
+          /usr/bin/python3 scripts/bundle-macos.py
+          /usr/bin/python3 scripts/validate-plugin.py

@@ -278,7 +278,13 @@ impl EditorState {
                     },
                     if mts_connected { SAGE } else { MUTED },
                 );
-                c.mono(1114., 838., 9., concat!("BIRD  /  v", env!("CARGO_PKG_VERSION")), MUTED);
+                c.mono(
+                    1114.,
+                    838.,
+                    9.,
+                    concat!("BIRD  /  v", env!("CARGO_PKG_VERSION")),
+                    MUTED,
+                );
                 if self.preset_open {
                     self.preset_menu(ui, &c, p);
                 }
@@ -1651,6 +1657,12 @@ impl EditorState {
         ) {
             self.help = false;
         }
-        c.mono(711., 524., 9., concat!("BIRD  /  ", env!("CARGO_PKG_VERSION")), MUTED);
+        c.mono(
+            711.,
+            524.,
+            9.,
+            concat!("BIRD  /  ", env!("CARGO_PKG_VERSION")),
+            MUTED,
+        );
     }
 }

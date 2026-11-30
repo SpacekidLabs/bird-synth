@@ -478,7 +478,7 @@ impl Engine {
     }
     pub fn pressure(&mut self, note: Option<u8>, channel: u8, value: f32) {
         for v in &mut self.voices {
-            if v.active && v.channel == channel && note.map_or(true, |n| v.note == n) {
+            if v.active && v.channel == channel && note.is_none_or(|n| v.note == n) {
                 v.pressure = value.clamp(0., 1.);
             }
         }
