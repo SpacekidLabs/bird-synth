@@ -11,7 +11,10 @@ const LANES: usize = 4;
 /// Level of each exciter alone next to GRAINS, averaged over all bodies
 /// (measured at the default Energy). DUST is raised less than measured, so that
 /// its sparse impulses stay inside the waveguides' limits.
-const EXCITER_LEVEL: [f32; 8] = [0.052, 0.037, 0.4, 0.05, 1.41, 1., 0.2, 2.8];
+/// The body limits the bow, the jet and the reed instead: `Touch` has them.
+const EXCITER_LEVEL: [f32; 8] = [0.052, 0., 0., 0.05, 1.41, 1., 0.2, 0.];
+/// Which of them an exciter is.
+const LISTENS: [Option<usize>; 8] = [None, Some(0), Some(1), None, None, None, None, Some(2)];
 /// Output gain that brings a waveguide to the level of a modal body.
 const GUIDE_GAIN: [f32; 2] = [0.14, 0.111];
 /// How a modal body is built and how it loses its sound.
@@ -33,6 +36,33 @@ struct Material {
     upper: f32,
     /// Output level that keeps the bodies equally loud.
     level: f32,
+    /// How it meets the bow, the jet and the reed.
+    grip: [Grip; 3],
+    /// How fast the upper modes lose touch with them: 0 is not at all.
+    reach: f32,
+    /// How much of their scraping and hissing it picks up.
+    hiss: f32,
+}
+/// How one material answers one of the exciters that listen to it.
+#[derive(Clone, Copy)]
+struct Grip {
+    /// Strength of the coupling: how soon the body sounds, and how rough.
+    hold: f32,
+    /// Amplitude that keeps the pairs equally loud.
+    level: f32,
+}
+impl Grip {
+    /// For an exciter that is only a share of two. A bow and a jet together also
+    /// let go, or the weaker one would hold the body still.
+    fn sized(self, share: f32, alone: bool) -> Self {
+        Self {
+            hold: if alone { self.hold } else { self.hold * share },
+            level: self.level * share.max(0.001),
+        }
+    }
+}
+const fn grip(hold: f32, level: f32) -> Grip {
+    Grip { hold, level }
 }
 const MATERIALS: [Material; 6] = [
     // String
@@ -45,6 +75,9 @@ const MATERIALS: [Material; 6] = [
         tilt: 1.,
         upper: 1.0,
         level: 1.0,
+        grip: [grip(1.5, 0.32), grip(0.5, 1.15), grip(0.4, 0.48)],
+        reach: 0.,
+        hiss: 1.,
     },
     // Tube: odd harmonics
     Material {
@@ -56,6 +89,9 @@ const MATERIALS: [Material; 6] = [
         tilt: 1.,
         upper: 1.0,
         level: 1.0,
+        grip: [grip(0.6, 0.44), grip(0.4, 0.62), grip(1., 0.56)],
+        reach: 0.,
+        hiss: 1.,
     },
     // Plate: a long rectangle, as dense at the top as at the bottom. It rings.
     Material {
@@ -71,6 +107,9 @@ const MATERIALS: [Material; 6] = [
         tilt: 0.5,
         upper: 1.6,
         level: 0.93,
+        grip: [grip(0.9, 0.48), grip(0.4, 0.69), grip(0.5, 0.64)],
+        reach: 0.35,
+        hiss: 2.6,
     },
     // Membrane: an ideal circular one, crowded and quickly dead.
     Material {
@@ -86,6 +125,9 @@ const MATERIALS: [Material; 6] = [
         tilt: 2.,
         upper: 1.2,
         level: 1.37,
+        grip: [grip(1., 0.50), grip(0.9, 0.68), grip(0.65, 0.65)],
+        reach: 1.4,
+        hiss: 1.6,
     },
     // Bell: the upper modes come in pairs that beat, and die before the low ones.
     Material {
@@ -100,6 +142,9 @@ const MATERIALS: [Material; 6] = [
         tilt: 1.,
         upper: 1.3,
         level: 0.95,
+        grip: [grip(0.5, 0.27), grip(0.4, 0.68), grip(0.4, 0.36)],
+        reach: 1.2,
+        hiss: 0.8,
     },
     // Crystal: few modes, and the high ones ring almost as long as the low ones.
     Material {
@@ -113,6 +158,9 @@ const MATERIALS: [Material; 6] = [
         tilt: 0.2,
         upper: 1.8,
         level: 0.9,
+        grip: [grip(0.5, 0.50), grip(0.45, 0.68), grip(0.35, 0.66)],
+        reach: 1.8,
+        hiss: 0.25,
     },
 ];
 /// Semitones that a membrane starts above its pitch when struck at full velocity.
@@ -185,6 +233,143 @@ pub(crate) fn partials(
         )
     })
 }
+/// How much harder an exciter holds a body that dies faster.
+const PUSH: f32 = 40.;
+/// Samples in the longest jet.
+const JET: usize = 4096;
+/// The exciters that listen to the body, as the voice plays them.
+#[derive(Clone, Copy)]
+pub(crate) struct Touch {
+    /// Shares of the bow, the jet and the reed.
+    pub shares: [f32; 3],
+    /// How hard the player drives; sets the loudness.
+    pub amount: f32,
+    /// Bow force, breath and lip: 0 to 1. Sets the tone.
+    pub pressure: f32,
+    /// Unevenness of the drive.
+    pub noise: f32,
+    /// What scrapes and hisses past the body.
+    pub hiss: f32,
+    pub fold: f32,
+    pub brightness: f32,
+    /// Where it touches a string.
+    pub position: f32,
+}
+impl Touch {
+    #[cfg(test)]
+    pub const NONE: Self = Self {
+        shares: [0.; 3],
+        amount: 0.,
+        pressure: 0.,
+        noise: 0.,
+        hiss: 0.,
+        fold: 0.,
+        brightness: 0.5,
+        position: 0.3,
+    };
+    fn active(&self) -> bool {
+        self.amount > 1e-7 && self.shares != [0.; 3]
+    }
+}
+/// Where an exciter meets a body. Every force below is limited, however the
+/// body moves, so the loop stays bounded.
+struct Contact {
+    jet: Vec<f32>,
+    write: usize,
+    smooth: f32,
+    /// The jet's force: a jet is slow.
+    swing: f32,
+    /// What the coefficients were made for, and they: of the smoothing and the
+    /// jet, and the jet's travel.
+    key: [f32; 4],
+    coeffs: [f32; 2],
+    travel: f32,
+    used: bool,
+}
+/// Cutoff of the jet's slowness, next to the pitch.
+const SLOW: f32 = 1.2;
+impl Contact {
+    fn new() -> Self {
+        Self {
+            jet: vec![0.; JET],
+            write: 0,
+            smooth: 0.,
+            swing: 0.,
+            key: [f32::NAN; 4],
+            coeffs: [0.; 2],
+            travel: 1.,
+            used: false,
+        }
+    }
+    fn reset(&mut self) {
+        if self.used {
+            self.jet.fill(0.);
+        }
+        self.write = 0;
+        self.smooth = 0.;
+        self.swing = 0.;
+        self.used = false;
+    }
+    /// The force on a body that moves with `motion`.
+    fn force(&mut self, touch: &Touch, grips: &[Grip; 3], motion: f32, freq: f32, sr: f32) -> f32 {
+        self.used = true;
+        let p = touch.pressure;
+        let motion = motion / touch.amount;
+        let key = [freq, touch.brightness, p, sr];
+        if key != self.key {
+            self.key = key;
+            let w = TAU * freq.max(1.) / sr;
+            let smooth = 3. + 60. * touch.brightness * touch.brightness * (0.2 + 1.8 * p);
+            self.coeffs = [smooth, SLOW].map(|times| 1. - (-w * times).exp());
+            // Half a period from the lip to the edge and back on the body, less
+            // what the two filters take: the note stays in tune.
+            let lag = |c: f32| ((1. - c) * w.sin()).atan2(1. - (1. - c) * w.cos());
+            let late = lag(self.coeffs[0]) + lag(self.coeffs[1]);
+            self.travel = ((PI - late) / w).clamp(1., (JET - 2) as f32);
+        }
+        self.jet[self.write] = motion;
+        let travel = self.travel;
+        let whole = travel as usize;
+        let part = travel - whole as f32;
+        let at = |back: usize| self.jet[(self.write + JET - back) % JET];
+        let late = at(whole) * (1. - part) + at(whole + 1) * part;
+        self.write = (self.write + 1) % JET;
+        let mut force = 0.;
+        let [bow, jet, reed] = touch.shares;
+        let alone = bow == 0. || jet == 0.;
+        if bow > 0. {
+            // Friction: grows while the bow sticks, falls once it slips. A heavier
+            // bow sticks longer.
+            let Grip { hold, level } = grips[0].sized(bow, alone);
+            let a = 1.1 - 0.15 * p;
+            let slip = 1. + touch.noise - motion / level;
+            let friction = (2. * a).sqrt() * 1.6487 * slip * (-a * slip * slip).exp();
+            force += level * hold * (0.2 + 0.16 * p) * friction;
+        }
+        if jet > 0. {
+            // The jet swings from one side of the edge to the other, and misses it
+            // when it is blown too far. A loud body spoils it.
+            let Grip { hold, level } = grips[1].sized(jet, alone);
+            let side = 0.08 + 0.2 * p;
+            let x = (late / level * (0.8 + 0.6 * p) + side + touch.noise).clamp(-1., 1.);
+            let loud = (motion / level).clamp(-1.4, 1.4);
+            let swing = (0.25 + 0.45 * p) * (x - x * x * x);
+            self.swing += self.coeffs[1] * (swing - self.swing);
+            force -= level * hold * (self.swing + 0.25 * loud * loud * loud);
+        }
+        if reed > 0. {
+            // Air flows through the reed until its own pressure shuts it.
+            let Grip { hold, level } = grips[2].sized(reed, alone);
+            let open = 0.64 + 0.2 * p;
+            let across = (open + touch.noise - motion / level).clamp(-1., 1.);
+            force += level * hold * (0.9 + 0.3 * p) * across * (1. - across.abs());
+        }
+        let folded = (force * (1.6 + 6. * touch.fold)).sin() * 0.4;
+        force += (folded - force) * touch.fold;
+        self.smooth += self.coeffs[0] * (force - self.smooth);
+        self.smooth * touch.amount
+    }
+}
 type Modes = [f32; MODES];
 struct ModalBank {
     re: Modes,
@@ -195,6 +380,10 @@ struct ModalBank {
     target_cr: Modes,
     target_ci: Modes,
     target_gain: Modes,
+    /// How each mode feels an exciter that listens, and answers it.
+    reach: Modes,
+    push: f32,
+    count: usize,
     /// The part of the gain that belongs to the pole.
     pole_gain: Modes,
     /// What the poles and the gains were last made for.
@@ -215,6 +404,9 @@ impl ModalBank {
             target_cr: zero,
             target_ci: zero,
             target_gain: zero,
+            reach: zero,
+            push: 0.,
+            count: 0,
             pole_gain: zero,
             pole_key: [f32::NAN; 7],
             gain_key: [f32::NAN; 3],
@@ -225,7 +417,7 @@ impl ModalBank {
     fn reset(&mut self) {
         *self = Self::new();
     }
-    /// `drop` is the strike's share of the membrane's pitch drop, 0 to 1.
+    #[cfg(test)]
     fn tick(
         &mut self,
         input: f32,
@@ -241,8 +433,44 @@ impl ModalBank {
         model: usize,
         sr: f32,
     ) -> f32 {
+        self.turn(
+            freq, decay, damping, damper, drop, structure, scan, position, snap, model, sr,
+        );
+        self.drive(input, 0.)
+    }
+    /// The motion under an exciter, from what rings already.
+    fn motion(&self) -> f32 {
+        let mut sums = [0.; LANES];
+        let pairs = self
+            .re
+            .chunks_exact(LANES)
+            .zip(self.reach.chunks_exact(LANES));
+        for (re, reach) in pairs.take(self.count / LANES) {
+            for k in 0..LANES {
+                sums[k] += re[k] * reach[k];
+            }
+        }
+        sums.iter().sum::<f32>() * 0.45
+    }
+    /// Moves on by one sample without any input. `drop` is the strike's share of
+    /// the membrane's pitch drop, 0 to 1.
+    fn turn(
+        &mut self,
+        freq: f32,
+        decay: f32,
+        damping: f32,
+        damper: f32,
+        drop: f32,
+        structure: f32,
+        scan: f32,
+        position: f32,
+        snap: Option<Snap>,
+        model: usize,
+        sr: f32,
+    ) {
         let material = &MATERIALS[model];
         let count = material.ratios.len();
+        self.count = count;
         if self.counter == 0 {
             let freq = if model == 3 && drop > 0. {
                 freq * (drop * MEMBRANE_DROP / 12.).exp2()
@@ -275,7 +503,14 @@ impl ModalBank {
                     let nyquist = (1. - ((hz / sr - 0.35) / 0.1).clamp(0., 1.)).max(0.);
                     self.pole_gain[i] =
                         nyquist * ((1. - radius) * sr / 48000.).sqrt() * 1.5 * material.level;
+                    self.reach[i] = nyquist * ratio.powf(-material.reach);
                 }
+                // As much per period as a waveguide takes, more for a body that dies
+                // fast: too much would drag it off its pitch.
+                let total: f32 = self.reach[..count].iter().map(|r| r * r).sum();
+                let loss = 6.907755 / (material.life(1., decay, damping) * sr);
+                let turn = 2. * freq / sr;
+                self.push = (turn + (PUSH * loss).min(0.8 * turn)).min(0.8 / total.max(0.1)) / 0.45;
             }
             let key = [scan, position, damping];
             if moved || key != self.gain_key {
@@ -293,12 +528,7 @@ impl ModalBank {
             self.initialized = true;
         }
         self.counter = (self.counter + 1) % 32;
-        let mut sums = [0.; LANES];
         for start in (0..count).step_by(LANES) {
-            // Fixed-size lanes let the compiler use vector instructions.
-            fn lane(x: &mut Modes, start: usize) -> &mut [f32; LANES] {
-                (&mut x[start..start + LANES]).try_into().unwrap()
-            }
             let re = lane(&mut self.re, start);
             let im = lane(&mut self.im, start);
             let cr = lane(&mut self.cr, start);
@@ -313,9 +543,23 @@ impl ModalBank {
                 cr[k] += (target_cr[k] - cr[k]) * 0.035;
                 ci[k] += (target_ci[k] - ci[k]) * 0.035;
                 gain[k] += (target_gain[k] - gain[k]) * 0.035;
-                let x = re[k] * cr[k] - im[k] * ci[k] + input * gain[k];
+                let x = re[k] * cr[k] - im[k] * ci[k];
                 im[k] = re[k] * ci[k] + im[k] * cr[k];
                 re[k] = x;
+            }
+        }
+    }
+    /// Adds the input and an exciter's force, and returns the output.
+    fn drive(&mut self, input: f32, force: f32) -> f32 {
+        let force = force * self.push;
+        let mut sums = [0.; LANES];
+        for start in (0..self.count).step_by(LANES) {
+            let re = lane(&mut self.re, start);
+            let im = lane(&mut self.im, start);
+            let gain = lane(&mut self.gain, start);
+            let reach = lane(&mut self.reach, start);
+            for k in 0..LANES {
+                re[k] += input * gain[k] + force * reach[k];
             }
             // Limit complex amplitude radially instead of clipping the waveform.
             // Rarely needed, so the roots stay out of the common path.
@@ -334,10 +578,15 @@ impl ModalBank {
         sums.iter().sum::<f32>() * 0.45
     }
 }
+/// Fixed-size lanes let the compiler use vector instructions.
+fn lane(x: &mut Modes, start: usize) -> &mut [f32; LANES] {
+    (&mut x[start..start + LANES]).try_into().unwrap()
+}
 /// The resonators of one model, and of the next one it can morph into.
 struct Resonators {
     guide: Guide,
     banks: [ModalBank; 2],
+    contact: Contact,
     model: usize,
 }
 impl Resonators {
@@ -345,6 +594,7 @@ impl Resonators {
         Self {
             guide: Guide::new(),
             banks: [ModalBank::new(), ModalBank::new()],
+            contact: Contact::new(),
             model: 0,
         }
     }
@@ -353,11 +603,13 @@ impl Resonators {
         for b in &mut self.banks {
             b.reset();
         }
+        self.contact.reset();
     }
     /// The raw output, and the same at matched levels.
     fn tick(
         &mut self,
         input: f32,
+        touch: &Touch,
         freq: f32,
         decay: f32,
         damp: f32,
@@ -372,49 +624,58 @@ impl Resonators {
         sr: f32,
     ) -> [f32; 2] {
         let chosen = [self.model, (self.model + 1) % 6];
-        let mut outputs = [0.; 2];
-        let mut gains = [1.; 2];
-        for slot in 0..2 {
-            // A zero morph skips the second body; its state resumes from silence.
-            if slot == 1 && morph < 0.00001 {
-                continue;
-            }
-            outputs[slot] = if chosen[slot] < 2 {
-                // Only String -> Tube has two guide models. Its alternate tube
-                // is an odd-mode bank so no delay state is ticked twice.
-                if slot == 1 && chosen[0] == 0 {
-                    self.banks[slot].tick(
-                        input, freq, decay, damp, damper, drop, structure, scan, position, snap, 1,
-                        sr,
-                    )
-                } else {
-                    gains[slot] = GUIDE_GAIN[chosen[slot]];
-                    self.guide.tick(
-                        input,
-                        freq,
-                        decay,
-                        damp,
-                        disp,
-                        damper,
-                        chosen[slot] as u8,
-                        sr,
-                    )
-                }
-            } else {
-                self.banks[slot].tick(
-                    input,
+        // A zero morph skips the second body; its state resumes from silence.
+        let slots = if morph < 0.00001 { 1 } else { 2 };
+        // Only String -> Tube has two guide models. Its alternate tube
+        // is an odd-mode bank so no delay state is ticked twice.
+        let guided = |slot: usize| chosen[slot] < 2 && !(slot == 1 && chosen[0] == 0);
+        let sides = [(1. - morph).sqrt(), morph.sqrt()];
+        let mut motion = 0.;
+        for slot in 0..slots {
+            let model = chosen[slot];
+            if guided(slot) {
+                self.guide.turn(
                     freq,
                     decay,
                     damp,
+                    disp,
                     damper,
-                    drop,
-                    structure,
-                    scan,
-                    position,
-                    snap,
-                    chosen[slot],
+                    model as u8,
+                    touch.position,
                     sr,
-                )
+                );
+                motion += sides[slot] * GUIDE_GAIN[model] * self.guide.motion();
+            } else {
+                let bank = &mut self.banks[slot];
+                bank.turn(
+                    freq, decay, damp, damper, drop, structure, scan, position, snap, model, sr,
+                );
+                if touch.active() {
+                    motion += sides[slot] * bank.motion();
+                }
+            }
+        }
+        let force = if touch.active() {
+            let [a, b] = chosen.map(|model| &MATERIALS[model].grip);
+            let grips = std::array::from_fn(|i| Grip {
+                hold: a[i].hold + (b[i].hold - a[i].hold) * morph,
+                level: a[i].level + (b[i].level - a[i].level) * morph,
+            });
+            self.contact.force(touch, &grips, motion, freq, sr)
+        } else {
+            0.
+        };
+        let mut outputs = [0.; 2];
+        let mut gains = [1.; 2];
+        for slot in 0..slots {
+            let force = force * sides[slot];
+            let hiss = touch.hiss * touch.amount * MATERIALS[chosen[slot]].hiss;
+            let input = input + hiss;
+            outputs[slot] = if guided(slot) {
+                gains[slot] = GUIDE_GAIN[chosen[slot]];
+                self.guide.drive(input, force / gains[slot])
+            } else {
+                self.banks[slot].drive(input, force)
             };
         }
         let [a, b] = [outputs[0] * (1. - morph), outputs[1] * morph];
@@ -431,7 +692,7 @@ pub(crate) struct Body {
     fade: f32,
     /// What is left of the last strike's pitch drop.
     drop: f32,
-    /// Raw output, which drives the coupling and the bow and reed.
+    /// Raw output, which drives the coupling.
     pub output: f32,
 }
 impl Body {
@@ -461,6 +722,7 @@ impl Body {
     pub fn tick(
         &mut self,
         input: f32,
+        touch: &Touch,
         freq: f32,
         decay: f32,
         damp: f32,
@@ -494,8 +756,8 @@ impl Body {
         }
         let mut run = |set: usize| {
             self.sets[set].tick(
-                input, freq, decay, damp, disp, damper, drop, morph, structure, scan, position,
-                snap, sr,
+                input, touch, freq, decay, damp, disp, damper, drop, morph, structure, scan,
+                position, snap, sr,
             )
         };
         let mut output = run(self.current);
@@ -582,21 +844,48 @@ impl Excitation {
         index: f32,
         fold: f32,
         env: f32,
-        body: f32,
         swell: f32,
         contact: f32,
-        edge: f32,
+        pressure: f32,
         sr: f32,
-    ) -> f32 {
+    ) -> (f32, Touch) {
         self.rng ^= self.rng << 13;
         self.rng ^= self.rng >> 17;
         self.rng ^= self.rng << 5;
-        let (next, level) = ((mode + 1) % 8, EXCITER_LEVEL);
-        let gain = ((1. - morph) * level[mode.min(7)])
-            .hypot(morph * level[next])
-            .recip();
-        // Bow and reed listen to the body at their own level.
-        let body = body / gain;
+        let mode = mode.min(7);
+        let next = (mode + 1) % 8;
+        let mut touch = Touch {
+            shares: [0.; 3],
+            amount: env * swell * (0.8 + 0.5 * pressure),
+            pressure,
+            noise: 0.,
+            hiss: 0.,
+            fold,
+            brightness,
+            position,
+        };
+        let blend = (1. - morph).hypot(morph);
+        let gain = match (LISTENS[mode], LISTENS[next]) {
+            (None, None) => ((1. - morph) * EXCITER_LEVEL[mode])
+                .hypot(morph * EXCITER_LEVEL[next])
+                .recip(),
+            (None, Some(_)) => (EXCITER_LEVEL[mode] * blend).recip(),
+            (Some(_), None) => (EXCITER_LEVEL[next] * blend).recip(),
+            (Some(_), Some(_)) => 1.,
+        };
+        for (exciter, share) in [(mode, 1. - morph), (next, morph)] {
+            if let Some(kind) = LISTENS[exciter] {
+                touch.shares[kind] += share / blend;
+            }
+        }
+        // The fundamental has to win: the bow stays off the ends, and the jet and
+        // the reed stay where it answers best.
+        let all = touch.shares.iter().sum::<f32>();
+        if all > 0. {
+            let bow = touch.shares[0] / all;
+            touch.position = (0.225 + 0.06 * position.min(1. - position)) * bow
+                + (0.4 + 0.06 * position) * (1. - bow);
+        }
         let random = self.rng as f32 / u32::MAX as f32;
         let noise = random * 2. - 1.;
         self.noise_lp += (0.03 + brightness * 0.9) * (noise - self.noise_lp);
@@ -654,8 +943,9 @@ impl Excitation {
         let sustained = (burst + energy * env).min(1.);
         let sources = [
             raw * (burst * 0.8 + energy * 0.04 * env),
-            (raw * 0.025 + (0.12 - body * 0.7).tanh() * 0.07) * env * swell,
-            (self.noise_lp * 0.075 + (TAU * self.phase).sin() * 0.009) * env * swell,
+            // The bow, the jet and the reed are in `Touch`.
+            0.,
+            0.,
             (if self.burst > 0.985 {
                 0.9 * self.strike / contact
             } else {
@@ -664,21 +954,23 @@ impl Excitation {
             fm * 0.085 * sustained,
             grains * 2.4 * sustained,
             (particle * 8. + self.noise_lp * texture * 0.06) * sustained,
-            ((TAU * self.phase).sin() + 0.35 * edge * (TAU * self.phase * 3.).sin() - body * 0.1)
-                .tanh()
-                * 0.09
-                * env
-                * swell,
+            0.,
         ];
+        let [bow, jet, reed] = touch.shares;
+        touch.noise = self.noise_lp * (0.04 + texture * 0.5);
+        touch.hiss = self.noise_lp
+            * (bow * (0.08 + texture * 0.5)
+                + jet * (0.1 + texture * 0.6) * (0.3 + 1.7 * pressure)
+                + reed * (0.02 + texture * 0.2));
         self.burst *= (-1. / (sr * (0.002 + position * 0.022) * contact)).exp();
-        let dry = sources[mode.min(7)] * (1. - morph) + sources[next] * morph;
+        let dry = sources[mode] * (1. - morph) + sources[next] * morph;
         // Two evaluation points soften folding transients; this is not a claim
         // of a fully band-limited nonlinear exciter.
         let drive = 1. + fold * 22.;
         let shape = |x: f32| x * (1. - fold) + (x * drive).sin() * fold * 0.16;
         let out = (shape((self.previous + dry) * 0.5) + shape(dry)) * 0.5;
         self.previous = dry;
-        out * gain
+        (out * gain, touch)
     }
 }
 #[derive(Clone, Copy, Default)]
@@ -838,7 +1130,21 @@ mod tests {
             .map(|i| {
                 let input = if i == 0 { 1. } else { 0. };
                 body.tick(
-                    input, 220., 3., 0.1, 0., 0., 0., 1, 0., 0., 0.3, 0.3, None, 48000.,
+                    input,
+                    &Touch::NONE,
+                    220.,
+                    3.,
+                    0.1,
+                    0.,
+                    0.,
+                    0.,
+                    1,
+                    0.,
+                    0.,
+                    0.3,
+                    0.3,
+                    None,
+                    48000.,
                 )
             })
             .collect();
@@ -858,7 +1164,20 @@ mod tests {
                     (start..start + count).fold(0_f32, |largest, i| {
                         let input = (TAU * 110. * i as f32 / 48000.).sin() * 0.05;
                         let x = body.tick(
-                            input, 110., 3., 0.3, 0., 0., 1., model, morph, 0.5, 0.3, 0.3, None,
+                            input,
+                            &Touch::NONE,
+                            110.,
+                            3.,
+                            0.3,
+                            0.,
+                            0.,
+                            1.,
+                            model,
+                            morph,
+                            0.5,
+                            0.3,
+                            0.3,
+                            None,
                             48000.,
                         );
                         let step = (x - last).abs();
@@ -892,7 +1211,21 @@ mod tests {
                 i / 100 % 6
             };
             let x = body.tick(
-                input, 110., 3., 0.3, 0., 0., 1., model, 0., 0.5, 0.3, 0.3, None, 48000.,
+                input,
+                &Touch::NONE,
+                110.,
+                3.,
+                0.3,
+                0.,
+                0.,
+                1.,
+                model,
+                0.,
+                0.5,
+                0.3,
+                0.3,
+                None,
+                48000.,
             );
             let step = (x - last).abs();
             last = x;

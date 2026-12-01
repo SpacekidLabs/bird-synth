@@ -1,6 +1,6 @@
 //! Allocation-free, 12-voice coupled fractional-delay waveguide synthesis.
 use crate::controls::{is_discrete, Control::*, Patch, Shared, DESTS, ROUTES, SOURCES, SPECS};
-use crate::timbre::{struck, Body, Excitation, Formants};
+use crate::timbre::{struck, Body, Excitation, Formants, Touch};
 use crate::tuning::{Scale, Snap};
 use std::{f32::consts::TAU, sync::atomic::Ordering};
 const MAX_DELAY: usize = 8192;
@@ -29,8 +29,8 @@ const VELOCITY_POSITION: f32 = -0.12;
 const VELOCITY_CONTACT: f32 = -1.5;
 /// FM index per unit of velocity.
 const VELOCITY_INDEX: f32 = 0.8;
-/// Share of the reed's third harmonic per unit of velocity.
-const VELOCITY_REED: f32 = 0.9;
+/// Pressure of the bow, the jet and the reed per unit of velocity.
+const VELOCITY_PRESSURE: f32 = 0.5;
 /// Cutoff in Hz of the exciter's low-pass for the softest note.
 const SOFTEST_TONE: f32 = 1500.;
 /// Seconds for the damper to reach the body after note-off, or to lift.
@@ -70,6 +70,9 @@ pub(crate) struct Guide {
     tone: f32,
     dispersion_coeff: f32,
     feedback: f32,
+    wave: f32,
+    /// Samples from one end to the exciter: only a string has an inner one.
+    inner: f32,
 }
 impl Guide {
     pub(crate) fn new() -> Self {
@@ -86,6 +89,8 @@ impl Guide {
             tone: 0.5,
             dispersion_coeff: 0.,
             feedback: 0.,
+            wave: 0.,
+            inner: 0.,
         }
     }
     pub(crate) fn reset(&mut self) {
@@ -95,6 +100,7 @@ impl Guide {
         self.allpass = 0.;
         self.output = 0.;
     }
+    #[cfg(test)]
     pub(crate) fn tick(
         &mut self,
         excitation: f32,
@@ -106,6 +112,23 @@ impl Guide {
         material: u8,
         sr: f32,
     ) -> f32 {
+        self.turn(
+            frequency, decay, damping, dispersion, damper, material, 0.3, sr,
+        );
+        self.drive(excitation, 0.)
+    }
+    /// Moves on by one sample: the wave that comes back, before any input.
+    pub(crate) fn turn(
+        &mut self,
+        frequency: f32,
+        decay: f32,
+        damping: f32,
+        dispersion: f32,
+        damper: f32,
+        material: u8,
+        position: f32,
+        sr: f32,
+    ) {
         let key = [
             frequency,
             decay,
@@ -188,10 +211,44 @@ impl Guide {
             dispersed
         };
         let feedback = if self.inverted { -feedback } else { feedback };
-        self.delay[self.write] = (excitation + wave * feedback).clamp(-16., 16.);
-        self.write = (self.write + 1) % MAX_DELAY;
+        self.wave = wave * feedback;
+        self.inner = if material == 0 {
+            let length = self.delay_samples as f32;
+            (length * position.clamp(0.08, 0.92)).clamp(0., length - 3.)
+        } else {
+            0.
+        };
         // What comes back to the exciter, after the reflection.
         self.output = if self.inverted { -delayed } else { delayed };
+    }
+    /// Where the inner contact lies in the delay, and how far past it.
+    fn inner(&self) -> (usize, usize, f32) {
+        let whole = self.inner as usize;
+        let near = (self.write + MAX_DELAY - whole) % MAX_DELAY;
+        (
+            near,
+            (near + MAX_DELAY - 1) % MAX_DELAY,
+            self.inner - whole as f32,
+        )
+    }
+    /// The motion under an exciter: on a string, both waves that pass it; on a
+    /// tube, the pressure at its end.
+    pub(crate) fn motion(&self) -> f32 {
+        if self.inner < 1. {
+            return self.wave;
+        }
+        let (near, far, part) = self.inner();
+        self.wave - self.delay[near] * (1. - part) - self.delay[far] * part
+    }
+    /// Adds the input and an exciter's force, and returns the output.
+    pub(crate) fn drive(&mut self, excitation: f32, force: f32) -> f32 {
+        if self.inner >= 1. && force != 0. {
+            let (near, far, part) = self.inner();
+            self.delay[near] -= force * (1. - part);
+            self.delay[far] -= force * part;
+        }
+        self.delay[self.write] = (excitation + self.wave + force).clamp(-16., 16.);
+        self.write = (self.write + 1) % MAX_DELAY;
         self.output
     }
 }
@@ -460,7 +517,7 @@ impl Voice {
         let fold = (p.get(Fold) + mods[8] * 0.5).clamp(0., 1.);
         // Continuous exciters glide to the new velocity; strikes take it at once.
         let swell = (1. + self.glide[0] / self.velocity.max(0.01)).max(0.);
-        let input = self.excitation.tick(
+        let (input, touch) = self.excitation.tick(
             p.get(Exciter) as usize,
             morph,
             frequency,
@@ -473,13 +530,17 @@ impl Voice {
             index,
             fold,
             self.drive,
-            self.a.output,
             swell,
             contact,
-            1. + accent * VELOCITY_REED,
+            (energy + accent * VELOCITY_PRESSURE).clamp(0., 1.),
             sr,
-        ) * p.get(Force)
-            * self.velocity;
+        );
+        let drive = p.get(Force) * self.velocity;
+        let input = input * drive;
+        let touch = |share: f32| Touch {
+            amount: touch.amount * drive * share,
+            ..touch
+        };
         let softness = (-accent / VELOCITY_PIVOT).clamp(0., 1.) * bright_share;
         let input = if softness > 0. {
             let hz = SOFTEST_TONE / (softness * softness);
@@ -518,6 +579,7 @@ impl Voice {
         let struck = struck(p.get(Exciter) as usize, morph);
         let a = self.a.tick(
             input + ca,
+            &touch(1.),
             fa,
             p.get(DecayA),
             p.get(DampingA),
@@ -532,8 +594,10 @@ impl Voice {
             snap(p.get(TuneA)),
             sr,
         );
+        let share = if topology == 1 { 0.12 } else { 0.78 };
         let b = self.b.tick(
-            input * if topology == 1 { 0.12 } else { 0.78 } + cb,
+            input * share + cb,
+            &touch(share),
             fb,
             p.get(DecayB),
             (p.get(DampingB) + mods[3] * 0.5).clamp(0., 1.),
@@ -1658,12 +1722,21 @@ mod tests {
     }
     #[test]
     fn extreme_patches_are_finite_and_bounded() {
-        for mode in 0..4 {
+        for (mode, topology) in (0..8).flat_map(|m| (0..3).map(move |t| (m, t))) {
+            // Every body under every exciter, over the runs.
+            let body = (mode + topology * 2) % 6;
             let mut p = Patch::default();
             p.set(Exciter, mode as f32);
+            p.set(MaterialA, body as f32);
+            p.set(Topology, topology as f32);
+            p.set(Energy, 1.);
+            p.set(Force, 1.);
+            p.set(Fold, topology as f32 * 0.5);
+            p.set(Texture, 1.);
             p.set(Coupling, 1.);
             p.set(DecayA, 12.);
             p.set(DecayB, 12.);
+            p.set(DampingA, 0.);
             p.set(DispersionA, 1.);
             p.set(Space, 1.);
             p.set(Size, 1.);
@@ -1671,9 +1744,168 @@ mod tests {
             for note in 40..56 {
                 e.note_on(note, 1., 0);
             }
-            for _ in 0..50000 {
+            for _ in 0..30000 {
                 let (l, r) = e.tick(&p);
                 assert!(l.is_finite() && r.is_finite() && l.abs() <= 1. && r.abs() <= 1.);
+                let wild = |b: &Body| !b.output.is_finite() || b.output.abs() > 15.9;
+                assert!(
+                    !e.voices.iter().any(|v| wild(&v.a) || wild(&v.b)),
+                    "{mode}/{body}/{topology}"
+                );
+            }
+        }
+    }
+    /// The bow, the jet or the reed on one body alone.
+    fn held_patch(exciter: usize, body: usize, energy: f32) -> Patch {
+        let mut p = smooth_patch();
+        for (c, v) in [
+            (Exciter, exciter as f32),
+            (MaterialA, body as f32),
+            (Balance, 0.),
+            (Energy, energy),
+            (Attack, 0.03),
+            (Structure, 0.68),
+            (Texture, 0.18),
+            (DecayA, 4.2),
+            (DampingA, 0.32),
+            (Gain, -24.),
+        ] {
+            p.set(c, v);
+        }
+        p
+    }
+    /// The last half second of a held note.
+    fn held(p: &Patch, note: u8, seconds: f32, sr: f32) -> Vec<f32> {
+        let mut e = Engine::new(sr);
+        e.note_on(note, 0.8, 0);
+        let count = (seconds * sr) as usize;
+        let x: Vec<f32> = (0..count).map(|_| e.tick(p).0).collect();
+        x[count - (sr * 0.5) as usize..].to_vec()
+    }
+    fn rms(x: &[f32]) -> f32 {
+        (x.iter().map(|x| x * x).sum::<f32>() / x.len() as f32).sqrt()
+    }
+    #[test]
+    fn bow_blow_and_reed_hold_in_tune_on_every_body() {
+        for exciter in [1, 2, 7] {
+            for (body, note) in (0..6).flat_map(|b| [45, 57, 69, 81].map(|n| (b, n))) {
+                let f = crate::tuning::equal_temperament(note);
+                let mut last = 0.;
+                for energy in [0.1, 0.4, 0.9] {
+                    let x = held(&held_patch(exciter, body, energy), note, 2., 48000.);
+                    let cents = (-120..=120)
+                        .map(|c| c as f32 * 0.5)
+                        .max_by(|a, b| {
+                            let at = |c: &f32| partial(&x, f * (c / 1200.).exp2());
+                            at(a).total_cmp(&at(b))
+                        })
+                        .unwrap();
+                    let tag = format!("{exciter}/{body}/{note}/{energy}: {cents} cents");
+                    assert!(cents.abs() < 8., "{tag}");
+                    let level = rms(&x);
+                    assert!(level > 0.01, "{tag}, level {level}");
+                    // The note is the note, not an overblown partial of the body.
+                    assert!(partial(&x, f) > level * 0.07, "{tag}");
+                    // More pressure is louder.
+                    assert!(level > last * 1.03, "{tag}, level {level} after {last}");
+                    last = level;
+                }
+            }
+        }
+    }
+    #[test]
+    fn held_exciters_stay_in_tune_at_every_sample_rate() {
+        for (sr, exciter) in [44100., 96000., 192000.]
+            .into_iter()
+            .flat_map(|sr| [1, 2, 7].map(|e| (sr, e)))
+        {
+            for body in [0, 1, 4] {
+                let p = held_patch(exciter, body, 0.4);
+                let x = held(&p, 57, 1.5, sr);
+                let at = |hz: f32| partial(&x, hz * 48000. / sr);
+                let best = (-40..=40)
+                    .map(|c| c as f32)
+                    .max_by(|a, b| {
+                        let power = |c: &f32| at(220. * (c / 1200.).exp2());
+                        power(a).total_cmp(&power(b))
+                    })
+                    .unwrap();
+                assert!(best.abs() < 8., "{sr}/{exciter}/{body}: {best} cents");
+            }
+        }
+    }
+    #[test]
+    fn note_off_and_repeats_make_no_jump_under_a_bow_a_jet_or_a_reed() {
+        for (exciter, body) in [1, 2, 7]
+            .into_iter()
+            .flat_map(|e| (0..6).map(move |b| (e, b)))
+        {
+            let p = held_patch(exciter, body, 0.4);
+            let mut e = Engine::new(48000.);
+            e.note_on(57, 0.8, 0);
+            let mut last = 0.;
+            largest_step(&mut e, &p, 96000, &mut last);
+            let before = largest_step(&mut e, &p, 9600, &mut last);
+            e.note_on(57, 0.8, 0);
+            let on = largest_step(&mut e, &p, 4800, &mut last);
+            e.note_off(57, 0);
+            let off = largest_step(&mut e, &p, 4800, &mut last);
+            assert!(
+                on < before * 1.4 && off < before * 1.4,
+                "{exciter}/{body}: {before}, on {on}, off {off}"
+            );
+            for _ in 0..48000 * 8 {
+                e.tick(&p);
+            }
+            assert_eq!(active(&e), 0, "{exciter}/{body}");
+        }
+    }
+    #[test]
+    fn each_body_answers_the_same_exciter_differently() {
+        for exciter in [1, 2, 7] {
+            let spectra: Vec<Vec<f32>> = (0..6)
+                .map(|body| {
+                    let x = held(&held_patch(exciter, body, 0.4), 57, 2., 48000.);
+                    let level = rms(&x);
+                    (1..40)
+                        .map(|k| {
+                            let hz = 220. * (k as f32 + 1.) * 0.5;
+                            20. * (partial(&x, hz) / level).max(0.0001).log10()
+                        })
+                        .collect()
+                })
+                .collect();
+            for (a, b) in (0..6).flat_map(|a| (0..a).map(move |b| (a, b))) {
+                let d: f32 = spectra[a]
+                    .iter()
+                    .zip(&spectra[b])
+                    .map(|(a, b)| (a - b).abs())
+                    .sum::<f32>()
+                    / 39.;
+                eprintln!("{exciter}: {a} {b} {d:.1} dB");
+                assert!(d > 2., "{exciter}: bodies {a} and {b} differ by {d} dB");
+            }
+        }
+    }
+    #[test]
+    fn a_morph_between_exciters_has_no_hole() {
+        for exciter in [1, 7] {
+            for body in 0..6 {
+                let level = |morph: f32| {
+                    let mut p = held_patch(exciter, body, 0.4);
+                    p.set(ExciterMorph, morph);
+                    rms(&held(&p, 57, 2., 48000.))
+                };
+                let alone = level(0.);
+                for morph in [0.1, 0.3, 0.5, 0.7, 0.9] {
+                    // A pluck dies, so a reed may only fade out towards it.
+                    let floor = if exciter == 7 { 1. - morph } else { 1. };
+                    let blend = level(morph);
+                    assert!(
+                        blend > alone * 0.35 * floor,
+                        "{exciter}/{body}, morph {morph}: {blend}, alone {alone}"
+                    );
+                }
             }
         }
     }

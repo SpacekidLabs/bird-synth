@@ -93,11 +93,11 @@ own timbre. The fundamental stays put, and without a master it does nothing. Dir
 | Section | Behavior |
 | --- | --- |
 | String / Tube | Fractional-delay waveguide loops with frequency-specific phase compensation |
-| Plate / Membrane / Bell / Crystal | Distinct twelve-mode resonator banks, with independently decaying partials and continuously adjustable structure |
+| Plate / Membrane / Bell / Crystal | Distinct resonator banks of 12 to 32 modes, with independently decaying partials and continuously adjustable structure |
 | Body morph | Crossfade each model into its neighbor; first-mode frequency stays anchored while the upper spectrum changes |
 | Spectral scan | Shift energy toward different groups of upper modes |
-| Excitation | Pluck, bow, breath, impulse, FM, windowed granular bursts, random dust impulses, reed-like drive |
-| Energy | Maintain excitation after the initial attack; particle density sets the rate of new events |
+| Excitation | Pluck, stick-slip bow, air jet, impulse, FM, windowed granular bursts, random dust impulses, a reed that shuts under pressure |
+| Energy | Maintain excitation after the initial attack; bow force, breath and lip pressure on the exciters that listen to the body; particle density sets the rate of new events |
 | Reactions | Wavefolding, cross-ring modulation, parallel/serial/feedback signal paths, and vowel-like formant filtering |
 | Motion | Two LFOs, a separate timbre-decay envelope, smoothed per-voice random motion, velocity, pressure and key tracking |
 | Routing | 8 bipolar routes × 9 sources × 15 destinations; timbral motion does not implicitly route into pitch |

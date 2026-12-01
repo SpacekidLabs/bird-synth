@@ -396,7 +396,7 @@ pub fn preset(index: usize) -> Patch {
             (Route5Amount, 0.62),
         ],
         2 => &[
-            (Gain, -12.5),
+            (Gain, -17.8),
             (Exciter, 7.),
             (MaterialA, 1.),
             (MaterialB, 3.),
@@ -412,9 +412,9 @@ pub fn preset(index: usize) -> Patch {
             (Fold, 0.12),
         ],
         3 => &[
-            (Gain, -3.7),
+            (Gain, -8.1),
             (Exciter, 6.),
-            (ExciterMorph, 0.08),
+            (ExciterMorph, 0.25),
             (Density, 5.),
             (MaterialA, 5.),
             (MaterialB, 2.),
@@ -464,7 +464,7 @@ pub fn preset(index: usize) -> Patch {
             (Route5Amount, 0.5),
         ],
         6 => &[
-            (Gain, -21.6),
+            (Gain, -14.5),
             (Exciter, 6.),
             (Density, 38.),
             (MaterialA, 2.),
@@ -475,7 +475,7 @@ pub fn preset(index: usize) -> Patch {
             (Fold, 0.63),
             (Energy, 0.7),
             (FmIndex, 6.),
-            (ExciterMorph, 0.4),
+            (ExciterMorph, 0.8),
             (Space, 0.25),
             (Motion, 0.85),
         ],
@@ -510,7 +510,7 @@ pub fn preset(index: usize) -> Patch {
             (Space, 0.28),
         ],
         10 => &[
-            (Gain, -13.3),
+            (Gain, -18.1),
             (Exciter, 1.),
             (MaterialB, 0.),
             (TuneB, 0.),
