@@ -216,7 +216,7 @@ mod tests {
         for locks in 0..16 {
             let locked = [0, 1, 2, 3].map(|s| locks & (1 << s) != 0);
             for i in 0..50 {
-                let before = preset(i % 12);
+                let before = preset(i % crate::controls::PRESET_NAMES.len());
                 let after = dice.roll(&before, locked);
                 assert_eq!(after.get(Gain), before.get(Gain));
                 for s in 0..4 {

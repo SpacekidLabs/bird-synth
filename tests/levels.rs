@@ -70,7 +70,9 @@ fn loudness(p: &Patch) -> f32 {
 }
 #[test]
 fn factory_patches_share_one_loudness() {
-    let loud: Vec<f32> = (0..12).map(|i| loudness(&preset(i))).collect();
+    let loud: Vec<f32> = (0..PRESET_NAMES.len())
+        .map(|i| loudness(&preset(i)))
+        .collect();
     for (i, loud) in loud.iter().enumerate() {
         eprintln!(
             "{:30} {loud:6.1} LUFS, gain {:.1}",
@@ -88,7 +90,7 @@ fn factory_patches_share_one_loudness() {
 }
 #[test]
 fn four_note_chords_are_limited_by_less_than_9_db() {
-    for i in 0..12 {
+    for i in 0..PRESET_NAMES.len() {
         let p = preset(i);
         for chord in [[48, 55, 60, 64], [60, 64, 67, 71]] {
             let (_, peak) = measure(&p, &chord);

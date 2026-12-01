@@ -252,6 +252,37 @@ fn presets_are_saved_replaced_loaded_and_deleted_from_the_menu() {
 }
 
 #[test]
+fn every_group_of_factory_sounds_loads_from_the_menu() {
+    let ctx = Context::default();
+    let mut state = EditorState::default();
+    let mut p = Patch::default();
+    let shared = Shared::default();
+    let mut time = 0.;
+    // Rows of the textures, of what is struck and plucked, and of the microtonal.
+    for (x, y, index) in [
+        (130., 122., 0),
+        (130., 378., 8),
+        (330., 122., 9),
+        (330., 378., 17),
+        (330., 444., 18),
+        (330., 508., 20),
+    ] {
+        for (x, y) in [(300., 38.), (x, y)] {
+            for events in [
+                vec![Event::PointerMoved(pos2(x, y))],
+                vec![press(x, y, true)],
+                vec![press(x, y, false)],
+                vec![],
+            ] {
+                frame(&ctx, &mut state, &mut p, &shared, events, time);
+                time += 0.4;
+            }
+        }
+        assert!(p.matches(&bird::controls::preset(index)), "sound {index}");
+    }
+}
+
+#[test]
 fn dice_respects_locks_and_back_restores_the_sound() {
     let ctx = Context::default();
     let mut state = EditorState::default();

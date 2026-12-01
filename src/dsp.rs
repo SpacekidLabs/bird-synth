@@ -1660,6 +1660,61 @@ mod tests {
         );
     }
     #[test]
+    fn microtonal_patches_play_the_masters_pitches() {
+        use crate::controls::{preset, PRESET_GROUPS, PRESET_NAMES};
+        for index in PRESET_GROUPS[2].1..PRESET_NAMES.len() {
+            let mut p = preset(index);
+            p.set(Space, 0.);
+            for note in [60, 69, 74] {
+                let (mut e, _) = stretched();
+                let f = 440. * 2_f32.powf((note as f32 - 69.) * 245. / 1200.);
+                render(&mut e, &p, 4);
+                e.note_on(note, 0.8, 0);
+                render(&mut e, &p, 30);
+                let x = render(&mut e, &p, 100);
+                let cents = (-80..=80)
+                    .map(|c| c as f32 * 0.5)
+                    .max_by(|a, b| {
+                        let at = |c: &f32| partial(&x, f * (c / 1200.).exp2());
+                        at(a).total_cmp(&at(b))
+                    })
+                    .unwrap();
+                assert!(cents.abs() < 3., "{index}/{note}: {cents} cents");
+            }
+            // Nothing moves the pitch, and B is on the note: not every scale has octaves.
+            assert_eq!(p.get(TuneA), 0.);
+            assert_eq!(p.get(TuneB), 0.);
+            assert!(ROUTES.iter().all(|r| p.get(r[2]) == 0.));
+            assert_eq!((p.get(Motion), p.get(Ring), p.get(Coupling)), (0., 0., 0.));
+        }
+        // The strongest upper modes of the scale patches lie on the scale.
+        for index in PRESET_GROUPS[2].1..PRESET_GROUPS[2].1 + 2 {
+            let p = preset(index);
+            let (mut e, _) = stretched();
+            let scale = |hz: f32| {
+                let steps = 1200. * (hz / 440.).log2() / 245.;
+                (steps - steps.round()).abs() * 245.
+            };
+            render(&mut e, &p, 4);
+            e.note_on(69, 0.8, 0);
+            render(&mut e, &p, 8);
+            let x = render(&mut e, &p, 80);
+            let levels: Vec<(f32, f32)> = (0..700)
+                .map(|k| 460. * (k as f32 * 5. / 1200.).exp2())
+                .map(|hz| (partial(&x, hz), hz))
+                .collect();
+            let mut peaks: Vec<_> = levels
+                .windows(3)
+                .filter(|w| w[1].0 > w[0].0 && w[1].0 > w[2].0)
+                .map(|w| w[1])
+                .collect();
+            peaks.sort_by(|a, b| b.0.total_cmp(&a.0));
+            for (level, hz) in &peaks[..2] {
+                assert!(scale(*hz) < 12., "{index}: {hz} Hz, level {level}");
+            }
+        }
+    }
+    #[test]
     fn scale_snap_does_nothing_at_zero_or_without_a_master() {
         let play = |e: &mut Engine, amount: f32| {
             let p = snap_patch(amount);

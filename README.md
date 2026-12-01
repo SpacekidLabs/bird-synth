@@ -63,7 +63,7 @@ Load **Chromatic Weather**, **Molten Glass**, **Breathing Circuit**, or **Dust C
 
 ## Presets
 
-Click the preset name to open the menu. **Save sound…** stores the current sound in *Your sounds*; saving under a taken name asks before replacing it, and the × on a row deletes its file after asking.
+Click the preset name to open the menu. The factory sounds are nine textures, nine struck or plucked sounds and three for microtonal playing: the upper modes of *Scale Bells* and *Scale Plate* follow the MTS-ESP master's scale, and *Odd Harp* has odd harmonics only. **Save sound…** stores the current sound in *Your sounds*; saving under a taken name asks before replacing it, and the × on a row deletes its file after asking.
 
 Each preset is one `.birdpreset` file in `~/Library/Audio/Presets/SpaceKidLabs/BIRD` (**Show folder** opens it). To share one, send the file; to add one, put it in that folder and reopen the menu. Files from older versions load, with new parameters at their defaults.
 
@@ -139,7 +139,7 @@ For development, `cargo run --release --bin bird` opens BIRD as an app. It isn't
 
 - `src/dsp.rs`: voices, waveguide tuning, envelopes, signal interaction and processing
 - `src/timbre.rs`: modal banks, particle/FM excitation and formant filter
-- `src/controls.rs`: parameter map and twelve factory patches
+- `src/controls.rs`: parameter map and twenty-one factory patches
 - `src/dice.rs`: random patches with locked sections
 - `src/presets.rs`: user preset files
 - `src/parameters.rs`: generated host parameter declarations

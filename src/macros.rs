@@ -103,10 +103,10 @@ impl Macro {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::controls::preset;
+    use crate::controls::{preset, PRESET_NAMES};
     #[test]
     fn a_drag_there_and_back_changes_nothing() {
-        for i in 0..12 {
+        for i in 0..PRESET_NAMES.len() {
             let base = preset(i);
             for m in MACROS {
                 let mut p = base;
@@ -121,7 +121,7 @@ mod tests {
     }
     #[test]
     fn values_read_back_and_stay_in_range() {
-        for i in 0..12 {
+        for i in 0..PRESET_NAMES.len() {
             let base = preset(i);
             for m in MACROS {
                 for step in 0..=20 {

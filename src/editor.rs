@@ -1,6 +1,7 @@
 //! Custom-drawn egui interface shared by the VST3/CLAP editor and standalone app.
 use crate::controls::{
-    self, Control, Patch, Shared, MODEL_NAMES, PRESET_NAMES, ROUTES, SHAPE_NAMES, SPECS,
+    self, Control, Patch, Shared, MODEL_NAMES, PRESET_GROUPS, PRESET_NAMES, ROUTES, SHAPE_NAMES,
+    SPECS,
 };
 use crate::dice::{Dice, SECTION_NAMES};
 use crate::macros::{Macro, MACROS};
@@ -319,6 +320,8 @@ fn sentence(name: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
+/// Height of a row in the list of factory sounds.
+const ROW: f32 = 32.;
 fn patch_name(i: usize) -> &'static str {
     PRESET_NAMES[i].split("/  ").last().unwrap_or_default()
 }
@@ -597,23 +600,38 @@ impl EditorState {
             });
     }
     fn factory_list(&mut self, ui: &mut Ui, c: &Canvas, p: &mut Patch) {
-        c.bold(41., 173., 14., "Factory sounds", ON_INK);
-        for i in 0..PRESET_NAMES.len() {
-            let y = 195. + i as f32 * 36.;
-            let r = c.hit(ui, ("preset", i), 32., y, 384., 36., Sense::click());
-            if r.hovered() {
-                c.fill(32., y, 384., 36., 4., HOVER);
-            }
-            let loaded = self.user.is_none() && i == self.preset;
-            c.text(
-                43.,
-                y + 7.,
-                16.,
-                patch_name(i),
-                if loaded { WARM } else { PANEL },
-            );
-            if r.clicked() {
-                self.load_preset(i, p);
+        for (group, (title, first)) in PRESET_GROUPS.into_iter().enumerate() {
+            // The textures on the left, what is struck and plucked on the right.
+            let column = (group > 0) as usize;
+            let end = PRESET_GROUPS
+                .get(group + 1)
+                .map_or(PRESET_NAMES.len(), |g| g.1);
+            let x = 32. + column as f32 * 194.;
+            // The last group goes under the one before it.
+            let rows = if group == 2 {
+                first - PRESET_GROUPS[1].1
+            } else {
+                0
+            };
+            let top = 173.
+                + if group == 2 {
+                    rows as f32 * ROW + 34.
+                } else {
+                    0.
+                };
+            c.bold(x + 9., top, 14., title, ON_INK);
+            for (row, i) in (first..end).enumerate() {
+                let y = top + 22. + row as f32 * ROW;
+                let r = c.hit(ui, ("preset", i), x, y, 190., ROW, Sense::click());
+                if r.hovered() {
+                    c.fill(x, y, 190., ROW, 4., HOVER);
+                }
+                let loaded = self.user.is_none() && i == self.preset;
+                let color = if loaded { WARM } else { PANEL };
+                c.text(x + 11., y + 5., 16., patch_name(i), color);
+                if r.clicked() {
+                    self.load_preset(i, p);
+                }
             }
         }
     }
