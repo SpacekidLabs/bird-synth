@@ -35,7 +35,7 @@ The parameters are the same 70 with the same IDs, so projects made with 0.4.0 lo
 
 | Host | Format | Result |
 | --- | --- | --- |
-| Ableton Live (macOS) | VST3 | 0.5.0 has not been tried in a DAW yet. A build of the 0.4.0 code played there, briefly. 0.3.1 works: presets, automation, save and reopen, pitch bend, mod wheel, sustain, pressure and MTS-ESP |
+| Ableton Live (macOS) | VST3 | 0.5.0 was tested there by hand. 0.3.1 works: presets, automation, save and reopen, pitch bend, mod wheel, sustain, pressure and MTS-ESP |
 
 The CLAP is checked by an automated smoke test, but hasn't been tried in a CLAP host yet. Reports from other DAWs are welcome.
 
