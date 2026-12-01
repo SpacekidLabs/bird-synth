@@ -1,11 +1,11 @@
-//! Keeps the factory patches at one loudness, with headroom for chords.
+//! Keeps the factory patches at one loudness, and chords inside the limiter.
 use bird::{
     controls::{preset, Control::*, Patch, PRESET_NAMES, ROUTES},
     dsp::Engine,
 };
 const SR: f32 = 48000.;
 /// The common loudness of a single note at velocity 0.8, in LUFS.
-const TARGET: f32 = -24.;
+const TARGET: f32 = -14.;
 const TOLERANCE: f32 = 1.;
 
 fn db(x: f32) -> f32 {
@@ -33,7 +33,7 @@ fn k_weighted(x: &[f32]) -> Vec<f64> {
     x
 }
 /// Momentary loudness (the loudest 400 ms) and sample peak of notes held for two
-/// seconds, as they would be at the patch's gain without the output saturation.
+/// seconds, as they would be at the patch's gain without the output limiter.
 fn measure(p: &Patch, notes: &[u8]) -> (f32, f32) {
     let mut quiet = *p;
     quiet.set(Gain, -48.);
@@ -87,14 +87,14 @@ fn factory_patches_share_one_loudness() {
     }
 }
 #[test]
-fn four_note_chords_stay_out_of_the_saturation() {
+fn four_note_chords_are_limited_by_less_than_9_db() {
     for i in 0..12 {
         let p = preset(i);
         for chord in [[48, 55, 60, 64], [60, 64, 67, 71]] {
             let (_, peak) = measure(&p, &chord);
             eprintln!("{:30} chord peak {peak:6.1} dBFS", PRESET_NAMES[i]);
-            // -2.5 dBFS into the output stage loses under 0.3 dB.
-            assert!(peak < -2.5, "{}: {peak:.1} dBFS", PRESET_NAMES[i]);
+            // The limiter's ceiling is -1 dBFS.
+            assert!(peak < 8., "{}: {peak:.1} dBFS", PRESET_NAMES[i]);
         }
     }
 }

@@ -10,8 +10,14 @@ const VOICES: usize = POLYPHONY * 2;
 const VELOCITY_SOURCE: usize = 1;
 const STEAL_FADE: f32 = 0.004;
 const SPACE_FADE: f32 = 0.005;
-/// The output is linear up to here and saturates smoothly above.
+/// Fixed output gain, at 0 dB on the gain control.
+const OUTPUT: f32 = 5.7;
+/// The limiter leaves peaks below here alone and bends higher ones towards the ceiling.
 const KNEE: f32 = 0.5;
+/// The highest output sample, -1 dBFS.
+const CEILING: f32 = 0.891;
+/// Seconds for the limiter to let go of a peak.
+const LIMITER_RELEASE: f32 = 0.2;
 /// At this velocity the built-in velocity response changes nothing.
 const VELOCITY_PIVOT: f32 = 0.8;
 /// Brightness per unit of velocity; as much as the factory route Velocity to
@@ -536,9 +542,32 @@ impl Voice {
         ((dc + side) * self.fade, (dc - side) * self.fade)
     }
 }
-fn saturate(x: f32) -> f32 {
-    let over = (x.abs() - KNEE).max(0.);
-    (x.abs().min(KNEE) + (1. - KNEE) * (over / (1. - KNEE)).tanh()).copysign(x)
+/// Where a peak of this height comes out.
+fn limited(peak: f32) -> f32 {
+    let over = (peak - KNEE).max(0.) / (CEILING - KNEE);
+    peak.min(KNEE) + (CEILING - KNEE) * over.tanh()
+}
+/// A stereo-linked peak limiter without latency: it catches a peak at once and
+/// lets go slowly, so that loud chords get quieter instead of distorting.
+struct Limiter {
+    gain: f32,
+    release: f32,
+}
+impl Limiter {
+    fn new(sr: f32) -> Self {
+        Self {
+            gain: 1.,
+            release: 1. - (-1. / (LIMITER_RELEASE * sr)).exp(),
+        }
+    }
+    fn tick(&mut self, l: f32, r: f32) -> (f32, f32) {
+        self.gain += (1. - self.gain) * self.release;
+        let peak = l.abs().max(r.abs());
+        if peak > KNEE {
+            self.gain = self.gain.min(limited(peak) / peak);
+        }
+        (l * self.gain, r * self.gain)
+    }
 }
 struct SpaceEffect {
     lines: [Vec<f32>; 4],
@@ -590,6 +619,7 @@ pub struct Engine {
     /// All sound off fades the reverb out, empties it and fades it back in.
     flushing: bool,
     fx_gain: f32,
+    limiter: Limiter,
     filter: [f32; 2],
     pub wheel: f32,
     pub bend: f32,
@@ -614,6 +644,7 @@ impl Engine {
             fx: SpaceEffect::new(sr),
             flushing: false,
             fx_gain: 1.,
+            limiter: Limiter::new(sr),
             filter: [0.; 2],
             wheel: 0.,
             bend: 0.,
@@ -672,6 +703,7 @@ impl Engine {
         self.fx.reset();
         self.flushing = false;
         self.fx_gain = 1.;
+        self.limiter.gain = 1.;
         self.filter = [0.; 2];
         self.lfo = 0.;
         self.lfo2 = 0.;
@@ -871,10 +903,10 @@ impl Engine {
                 .tick(self.filter[0] * send, self.filter[1] * send, p.get(Size));
         let (wet_l, wet_r) = (wet_l * send, wet_r * send);
         let mix = p.get(Space);
-        let gain = 10_f32.powf(p.get(Gain) / 20.) * 1.8;
-        (
-            saturate((self.filter[0] * (1. - mix * 0.5) + wet_l * mix) * gain),
-            saturate((self.filter[1] * (1. - mix * 0.5) + wet_r * mix) * gain),
+        let gain = 10_f32.powf(p.get(Gain) / 20.) * OUTPUT;
+        self.limiter.tick(
+            (self.filter[0] * (1. - mix * 0.5) + wet_l * mix) * gain,
+            (self.filter[1] * (1. - mix * 0.5) + wet_r * mix) * gain,
         )
     }
     pub fn report_sample(&mut self, s: &Shared, l: f32, r: f32) {
@@ -935,6 +967,37 @@ mod tests {
         (engine, master)
     }
 
+    #[test]
+    fn limiter_stays_under_the_ceiling_and_keeps_a_loud_tone_clean() {
+        for freq in [55., 220., 1760.] {
+            let mut limiter = Limiter::new(48000.);
+            let (mut s, mut c, mut power, n) = (0_f64, 0_f64, 0_f64, 48000);
+            for i in 0..n * 2 {
+                let phase = TAU as f64 * freq * i as f64 / 48000.;
+                // 8 dB over full scale.
+                let x = 2.5 * phase.sin() as f32;
+                let (l, r) = limiter.tick(x, -x * 0.5);
+                assert!(l.abs() <= CEILING && r.abs() <= CEILING);
+                if i >= n {
+                    let l = l as f64;
+                    s += l * phase.sin();
+                    c += l * phase.cos();
+                    power += l * l;
+                }
+            }
+            let tone = (s * s + c * c) * 2. / n as f64;
+            let distortion = ((power - tone).max(0.) / power).sqrt();
+            eprintln!("{freq} Hz: {:.2}% distortion", distortion * 100.);
+            assert!(distortion < 0.03, "{freq} Hz: {distortion}");
+        }
+    }
+    #[test]
+    fn limiter_leaves_quiet_sound_alone() {
+        let mut limiter = Limiter::new(48000.);
+        for x in [0., 0.1, -0.3, KNEE] {
+            assert_eq!(limiter.tick(x, -x), (x, -x));
+        }
+    }
     #[test]
     fn mts_mapping_channels_and_zero_velocity_note_off() {
         let (mut engine, _) = tuned_engine();
