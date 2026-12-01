@@ -4,29 +4,168 @@ use crate::dsp::{Guide, DAMPER_HIGHS};
 use crate::tuning::Snap;
 use std::f32::consts::{PI, TAU};
 
-const MODES: usize = 12;
+/// The most modes a body has; a multiple of `LANES`.
+const MODES: usize = 32;
+/// Modes computed side by side.
+const LANES: usize = 4;
 /// Level of each exciter alone next to GRAINS, averaged over all bodies
 /// (measured at the default Energy). DUST is raised less than measured, so that
 /// its sparse impulses stay inside the waveguides' limits.
 const EXCITER_LEVEL: [f32; 8] = [0.052, 0.037, 0.4, 0.05, 1.41, 1., 0.2, 2.8];
 /// Output gain that brings a waveguide to the level of a modal body.
-const GUIDE_GAIN: [f32; 2] = [0.14, 0.15];
-const RATIOS: [[f32; MODES]; 6] = [
-    [1., 2., 3., 4., 5., 6., 7., 8., 9., 10., 11., 12.],
-    [1., 3., 5., 7., 9., 11., 13., 15., 17., 19., 21., 23.],
-    [
-        1., 1.47, 2.09, 2.56, 3.20, 4.07, 5.21, 6.80, 8.30, 10.2, 13.1, 16.7,
-    ],
-    [
-        1., 1.59, 2.14, 2.30, 2.65, 2.92, 3.16, 3.50, 3.60, 3.89, 4.06, 4.23,
-    ],
-    [
-        1., 2.00, 2.41, 3.02, 4.17, 5.43, 6.80, 8.93, 10.7, 13.3, 16.1, 19.5,
-    ],
-    [
-        1., 1.414, 1.732, 2.236, 2.828, 3.317, 4.123, 5.099, 6.403, 8.062, 10.05, 12.04,
-    ],
+const GUIDE_GAIN: [f32; 2] = [0.14, 0.111];
+/// How a modal body is built and how it loses its sound.
+struct Material {
+    /// Ascending frequency ratios; their count is a multiple of `LANES`.
+    ratios: &'static [f32],
+    /// Dense bodies: at zero Structure, every mode goes to its nearest harmonic
+    /// instead of the harmonic of its rank, so that they stay dense.
+    nearest: bool,
+    /// Decay time of the fundamental, next to the Decay control.
+    life: f32,
+    /// Loss of the upper modes without any damping, and per unit of damping.
+    loss: [f32; 2],
+    /// How the loss grows: 1 with the frequency, 0 with its square root.
+    steep: f32,
+    /// How fast the upper modes get weaker.
+    tilt: f32,
+    /// Strength of the upper modes next to the fundamental.
+    upper: f32,
+    /// Output level that keeps the bodies equally loud.
+    level: f32,
+}
+const MATERIALS: [Material; 6] = [
+    // String
+    Material {
+        ratios: &[1., 2., 3., 4., 5., 6., 7., 8., 9., 10., 11., 12.],
+        nearest: false,
+        life: 1.,
+        loss: [0., 1.7],
+        steep: 1.,
+        tilt: 1.,
+        upper: 1.0,
+        level: 1.0,
+    },
+    // Tube: odd harmonics
+    Material {
+        ratios: &[1., 3., 5., 7., 9., 11., 13., 15., 17., 19., 21., 23.],
+        nearest: false,
+        life: 1.,
+        loss: [0., 1.7],
+        steep: 1.,
+        tilt: 1.,
+        upper: 1.0,
+        level: 1.0,
+    },
+    // Plate: a long rectangle, as dense at the top as at the bottom. It rings.
+    Material {
+        ratios: &[
+            1., 1.47, 2.254, 3.351, 3.53, 4., 4.762, 4.784, 5.881, 6.486, 7.292, 7.746, 8.216,
+            8.524, 9., 9.016, 10.097, 10.875, 11.053, 11.508, 13.232, 13.404, 13.539, 13.649,
+            14.119, 14.903, 15.27, 16., 16.069, 16.517, 17.411, 17.621,
+        ],
+        nearest: true,
+        life: 1.,
+        loss: [0.06, 1.1],
+        steep: 0.,
+        tilt: 0.5,
+        upper: 1.6,
+        level: 0.93,
+    },
+    // Membrane: an ideal circular one, crowded and quickly dead.
+    Material {
+        ratios: &[
+            1., 1.593, 2.136, 2.295, 2.653, 2.917, 3.155, 3.5, 3.598, 3.647, 4.059, 4.132, 4.23,
+            4.601, 4.61, 4.832, 4.903, 5.084, 5.131, 5.412, 5.54, 5.553, 5.651, 5.977, 6.019,
+            6.153, 6.163, 6.209, 6.483, 6.529, 6.669, 6.746,
+        ],
+        nearest: true,
+        life: 0.3,
+        loss: [0.5, 2.2],
+        steep: 1.,
+        tilt: 2.,
+        upper: 1.2,
+        level: 1.37,
+    },
+    // Bell: the upper modes come in pairs that beat, and die before the low ones.
+    Material {
+        ratios: &[
+            1., 2., 2.008, 2.41, 2.417, 3.02, 3.031, 4.17, 4.186, 5.43, 5.447, 6.8, 6.83, 7.79,
+            8.93, 8.96, 10.7, 10.74, 12., 13.3, 13.36, 16.1, 16.17, 19.5,
+        ],
+        nearest: true,
+        life: 1.,
+        loss: [0.03, 1.4],
+        steep: 0.5,
+        tilt: 1.,
+        upper: 1.3,
+        level: 0.95,
+    },
+    // Crystal: few modes, and the high ones ring almost as long as the low ones.
+    Material {
+        ratios: &[
+            1., 1.414, 1.732, 2.236, 2.828, 3.317, 4.123, 5.099, 6.403, 8.062, 10.05, 12.04,
+        ],
+        nearest: false,
+        life: 1.,
+        loss: [0., 0.3],
+        steep: 0.,
+        tilt: 0.2,
+        upper: 1.8,
+        level: 0.9,
+    },
 ];
+/// Semitones that a membrane starts above its pitch when struck at full velocity.
+const MEMBRANE_DROP: f32 = 2.;
+/// Time constant in seconds of its drop to the pitch.
+const MEMBRANE_DROP_TIME: f32 = 0.06;
+/// How much of an exciter is a strike. Only strikes bend a membrane: it would
+/// move off the pitch of an exciter that goes on.
+pub(crate) fn struck(exciter: usize, morph: f32) -> f32 {
+    const STRUCK: [f32; 8] = [1., 0., 0., 1., 0., 0., 0., 0.];
+    STRUCK[exciter.min(7)] * (1. - morph) + STRUCK[(exciter + 1) % 8] * morph
+}
+impl Material {
+    /// The fundamental is always 1:1. Structure moves only the upper modes.
+    fn ratio(&self, i: usize, structure: f32) -> f32 {
+        let ratio = self.ratios[i];
+        if i == 0 {
+            return 1.;
+        }
+        let harmonic = if self.nearest {
+            ratio.round().max(2.)
+        } else {
+            (i + 1) as f32
+        };
+        harmonic + (ratio - harmonic) * structure
+    }
+    /// The decay time of a mode.
+    fn life(&self, ratio: f32, decay: f32, damping: f32) -> f32 {
+        let above = (ratio - 1.).max(0.);
+        let growth = above.sqrt() * (1. - self.steep) + above * self.steep;
+        let loss = (self.loss[0] + self.loss[1] * damping) * growth;
+        (decay * self.life / (1. + loss)).max(0.025)
+    }
+    /// How strongly a mode is excited.
+    fn gain(&self, i: usize, scan: f32, position: f32, damping: f32, guide: bool) -> f32 {
+        if i == 0 {
+            return 0.42;
+        }
+        let last = (self.ratios.len() - 1) as f32;
+        let place = i as f32 / last;
+        let focus = place - scan;
+        // The waveguides have no scan.
+        let scan_gain = if guide {
+            1.
+        } else {
+            0.14 + 0.86 * (-focus * focus * 14.).exp()
+        };
+        let strike = 0.2 + 0.8 * ((i + 1) as f32 * PI * position).sin().abs();
+        let rolloff = (1. + place * 11. * (0.08 + damping * 0.22) * self.tilt).recip();
+        // More modes share the energy of the first bodies' eleven upper ones.
+        0.22 * self.upper * (11. / last).sqrt() * scan_gain * strike * rolloff
+    }
+}
 /// The partials of a model as ratio and strength, for drawing: the gains of the
 /// modal bank at middle pitch, before decay. Waveguides are drawn the same way.
 pub(crate) fn partials(
@@ -35,57 +174,50 @@ pub(crate) fn partials(
     scan: f32,
     position: f32,
     damping: f32,
-) -> [(f32, f32); MODES] {
-    // The waveguides have no structure and no scan.
+) -> impl Iterator<Item = (f32, f32)> {
     let guide = model < 2;
-    std::array::from_fn(|i| {
-        let harmonic = (i + 1) as f32;
-        let ratio = if i == 0 {
-            1.
-        } else if guide {
-            RATIOS[model][i]
-        } else {
-            harmonic + (RATIOS[model][i] - harmonic) * structure
-        };
-        let gain = if i == 0 { 0.42 } else { 0.22 } * strength(i, scan, position, damping, guide);
-        (ratio, gain)
+    let material = &MATERIALS[model];
+    let structure = if guide { 1. } else { structure };
+    (0..material.ratios.len()).map(move |i| {
+        (
+            material.ratio(i, structure),
+            material.gain(i, scan, position, damping, guide),
+        )
     })
 }
-/// How strongly a mode sounds next to the fundamental.
-fn strength(i: usize, scan: f32, position: f32, damping: f32, guide: bool) -> f32 {
-    if i == 0 {
-        return 1.;
-    }
-    let focus = i as f32 / (MODES - 1) as f32 - scan;
-    let scan_gain = if guide {
-        1.
-    } else {
-        0.14 + 0.86 * (-focus * focus * 14.).exp()
-    };
-    let strike = 0.2 + 0.8 * ((i + 1) as f32 * PI * position).sin().abs();
-    let rolloff = (1. + i as f32 * (0.08 + damping * 0.22)).recip();
-    scan_gain * strike * rolloff
-}
-#[derive(Clone, Copy, Default)]
-struct Mode {
-    re: f32,
-    im: f32,
-    cr: f32,
-    ci: f32,
-    gain: f32,
-    target_cr: f32,
-    target_ci: f32,
-    target_gain: f32,
-}
+type Modes = [f32; MODES];
 struct ModalBank {
-    modes: [Mode; MODES],
+    re: Modes,
+    im: Modes,
+    cr: Modes,
+    ci: Modes,
+    gain: Modes,
+    target_cr: Modes,
+    target_ci: Modes,
+    target_gain: Modes,
+    /// The part of the gain that belongs to the pole.
+    pole_gain: Modes,
+    /// What the poles and the gains were last made for.
+    pole_key: [f32; 7],
+    gain_key: [f32; 3],
     counter: u32,
     initialized: bool,
 }
 impl ModalBank {
     fn new() -> Self {
+        let zero = [0.; MODES];
         Self {
-            modes: [Mode::default(); MODES],
+            re: zero,
+            im: zero,
+            cr: zero,
+            ci: zero,
+            gain: zero,
+            target_cr: zero,
+            target_ci: zero,
+            target_gain: zero,
+            pole_gain: zero,
+            pole_key: [f32::NAN; 7],
+            gain_key: [f32::NAN; 3],
             counter: 0,
             initialized: false,
         }
@@ -93,6 +225,7 @@ impl ModalBank {
     fn reset(&mut self) {
         *self = Self::new();
     }
+    /// `drop` is the strike's share of the membrane's pitch drop, 0 to 1.
     fn tick(
         &mut self,
         input: f32,
@@ -100,6 +233,7 @@ impl ModalBank {
         decay: f32,
         damping: f32,
         damper: f32,
+        drop: f32,
         structure: f32,
         scan: f32,
         position: f32,
@@ -107,69 +241,97 @@ impl ModalBank {
         model: usize,
         sr: f32,
     ) -> f32 {
+        let material = &MATERIALS[model];
+        let count = material.ratios.len();
         if self.counter == 0 {
-            for (i, mode) in self.modes.iter_mut().enumerate() {
-                // The fundamental is always 1:1. Structure moves only the upper modes.
-                let harmonic = (i + 1) as f32;
-                let ratio = if i == 0 {
-                    1.
-                } else {
-                    harmonic + (RATIOS[model][i] - harmonic) * structure
-                };
-                let hz = match snap {
-                    Some(snap) if i > 0 => freq * ratio * snap.factor(ratio),
-                    _ => freq * ratio,
-                };
-                let omega = TAU * hz.min(sr * 0.45) / sr;
-                let life = (decay / (1. + damping * (ratio - 1.) * 1.7)).max(0.025);
-                let radius = (-6.907755 / (life * sr)).exp().min(0.99999);
-                let (sin, cos) = omega.sin_cos();
-                let damped = if damper > 0. {
-                    let rate = damper * (1. + DAMPER_HIGHS * (ratio - 1.));
-                    radius * (-6.907755 * rate / sr).exp()
-                } else {
-                    radius
-                };
-                mode.target_cr = damped * cos;
-                mode.target_ci = damped * sin;
-                let focus = i as f32 / (MODES - 1) as f32 - scan;
-                let scan_gain = 0.14 + 0.86 * (-focus * focus * 14.).exp();
-                let strike = 0.2 + 0.8 * ((i + 1) as f32 * PI * position).sin().abs();
-                let rolloff = (1. + i as f32 * (0.08 + damping * 0.22)).recip();
-                let nyquist = (1. - ((hz / sr - 0.35) / 0.1).clamp(0., 1.)).max(0.);
-                mode.target_gain = if i == 0 {
-                    0.42
-                } else {
-                    0.22 * scan_gain * strike * rolloff
-                } * nyquist
-                    * ((1. - radius) * sr / 48000.).sqrt()
-                    * 1.5;
-                if !self.initialized {
-                    mode.cr = mode.target_cr;
-                    mode.ci = mode.target_ci;
-                    mode.gain = mode.target_gain;
+            let freq = if model == 3 && drop > 0. {
+                freq * (drop * MEMBRANE_DROP / 12.).exp2()
+            } else {
+                freq
+            };
+            let key = [freq, decay, damping, damper, structure, model as f32, sr];
+            let moved = snap.is_some() || key != self.pole_key;
+            if moved {
+                // A scale can change under the same key.
+                self.pole_key = if snap.is_some() { [f32::NAN; 7] } else { key };
+                for i in 0..count {
+                    let ratio = material.ratio(i, structure);
+                    let hz = match snap {
+                        Some(snap) if i > 0 => freq * ratio * snap.factor(ratio),
+                        _ => freq * ratio,
+                    };
+                    let omega = TAU * hz.min(sr * 0.45) / sr;
+                    let life = material.life(ratio, decay, damping);
+                    let radius = (-6.907755 / (life * sr)).exp().min(0.99999);
+                    let (sin, cos) = omega.sin_cos();
+                    let damped = if damper > 0. {
+                        let rate = damper * (1. + DAMPER_HIGHS * (ratio - 1.));
+                        radius * (-6.907755 * rate / sr).exp()
+                    } else {
+                        radius
+                    };
+                    self.target_cr[i] = damped * cos;
+                    self.target_ci[i] = damped * sin;
+                    let nyquist = (1. - ((hz / sr - 0.35) / 0.1).clamp(0., 1.)).max(0.);
+                    self.pole_gain[i] =
+                        nyquist * ((1. - radius) * sr / 48000.).sqrt() * 1.5 * material.level;
                 }
+            }
+            let key = [scan, position, damping];
+            if moved || key != self.gain_key {
+                self.gain_key = key;
+                for i in 0..count {
+                    self.target_gain[i] =
+                        material.gain(i, scan, position, damping, false) * self.pole_gain[i];
+                }
+            }
+            if !self.initialized {
+                self.cr = self.target_cr;
+                self.ci = self.target_ci;
+                self.gain = self.target_gain;
             }
             self.initialized = true;
         }
         self.counter = (self.counter + 1) % 32;
-        let mut sum = 0.;
-        for mode in &mut self.modes {
-            // Interpolating complex poles stays inside the unit disk and avoids
-            // coefficient jumps while spectral structure is being modulated.
-            mode.cr += (mode.target_cr - mode.cr) * 0.035;
-            mode.ci += (mode.target_ci - mode.ci) * 0.035;
-            mode.gain += (mode.target_gain - mode.gain) * 0.035;
-            let re = mode.re * mode.cr - mode.im * mode.ci + input * mode.gain;
-            let im = mode.re * mode.ci + mode.im * mode.cr;
+        let mut sums = [0.; LANES];
+        for start in (0..count).step_by(LANES) {
+            // Fixed-size lanes let the compiler use vector instructions.
+            fn lane(x: &mut Modes, start: usize) -> &mut [f32; LANES] {
+                (&mut x[start..start + LANES]).try_into().unwrap()
+            }
+            let re = lane(&mut self.re, start);
+            let im = lane(&mut self.im, start);
+            let cr = lane(&mut self.cr, start);
+            let ci = lane(&mut self.ci, start);
+            let gain = lane(&mut self.gain, start);
+            let target_cr = lane(&mut self.target_cr, start);
+            let target_ci = lane(&mut self.target_ci, start);
+            let target_gain = lane(&mut self.target_gain, start);
+            for k in 0..LANES {
+                // Interpolating complex poles stays inside the unit disk and avoids
+                // coefficient jumps while spectral structure is being modulated.
+                cr[k] += (target_cr[k] - cr[k]) * 0.035;
+                ci[k] += (target_ci[k] - ci[k]) * 0.035;
+                gain[k] += (target_gain[k] - gain[k]) * 0.035;
+                let x = re[k] * cr[k] - im[k] * ci[k] + input * gain[k];
+                im[k] = re[k] * ci[k] + im[k] * cr[k];
+                re[k] = x;
+            }
             // Limit complex amplitude radially instead of clipping the waveform.
-            let energy = re * re + im * im;
-            let gain = if energy > 4. { 2. / energy.sqrt() } else { 1. };
-            mode.im = im * gain;
-            mode.re = re * gain;
-            sum += mode.im;
+            // Rarely needed, so the roots stay out of the common path.
+            let energy: [f32; LANES] = std::array::from_fn(|k| re[k] * re[k] + im[k] * im[k]);
+            if energy.iter().fold(0_f32, |a, &b| a.max(b)) > 4. {
+                for k in 0..LANES {
+                    let limit = 2. / energy[k].max(4.).sqrt();
+                    re[k] *= limit;
+                    im[k] *= limit;
+                }
+            }
+            for k in 0..LANES {
+                sums[k] += im[k];
+            }
         }
-        sum * 0.45
+        sums.iter().sum::<f32>() * 0.45
     }
 }
 /// The resonators of one model, and of the next one it can morph into.
@@ -201,6 +363,7 @@ impl Resonators {
         damp: f32,
         disp: f32,
         damper: f32,
+        drop: f32,
         morph: f32,
         structure: f32,
         scan: f32,
@@ -221,7 +384,8 @@ impl Resonators {
                 // is an odd-mode bank so no delay state is ticked twice.
                 if slot == 1 && chosen[0] == 0 {
                     self.banks[slot].tick(
-                        input, freq, decay, damp, damper, structure, scan, position, snap, 1, sr,
+                        input, freq, decay, damp, damper, drop, structure, scan, position, snap, 1,
+                        sr,
                     )
                 } else {
                     gains[slot] = GUIDE_GAIN[chosen[slot]];
@@ -243,6 +407,7 @@ impl Resonators {
                     decay,
                     damp,
                     damper,
+                    drop,
                     structure,
                     scan,
                     position,
@@ -264,6 +429,8 @@ pub(crate) struct Body {
     started: bool,
     /// Share of the previous model in the output.
     fade: f32,
+    /// What is left of the last strike's pitch drop.
+    drop: f32,
     /// Raw output, which drives the coupling and the bow and reed.
     pub output: f32,
 }
@@ -274,6 +441,7 @@ impl Body {
             current: 0,
             started: false,
             fade: 0.,
+            drop: 0.,
             output: 0.,
         }
     }
@@ -283,7 +451,12 @@ impl Body {
         }
         self.started = false;
         self.fade = 0.;
+        self.drop = 0.;
         self.output = 0.;
+    }
+    /// A strike tightens the membrane for a moment.
+    pub fn strike(&mut self, velocity: f32) {
+        self.drop = self.drop.max(velocity);
     }
     pub fn tick(
         &mut self,
@@ -293,6 +466,7 @@ impl Body {
         damp: f32,
         disp: f32,
         damper: f32,
+        struck: f32,
         model: usize,
         morph: f32,
         structure: f32,
@@ -313,9 +487,15 @@ impl Body {
             self.sets[self.current].model = model;
             self.fade = 1.;
         }
+        let drop = self.drop * struck;
+        self.drop *= (-1. / (MEMBRANE_DROP_TIME * sr)).exp();
+        if self.drop < 0.0001 {
+            self.drop = 0.;
+        }
         let mut run = |set: usize| {
             self.sets[set].tick(
-                input, freq, decay, damp, disp, damper, morph, structure, scan, position, snap, sr,
+                input, freq, decay, damp, disp, damper, drop, morph, structure, scan, position,
+                snap, sr,
             )
         };
         let mut output = run(self.current);
@@ -575,8 +755,8 @@ mod tests {
         let mut b = Vec::new();
         for i in 0..24000 {
             let input = if i == 0 { 1. } else { 0. };
-            a.push(plate.tick(input, 220., 3., 0.1, 0., 1., 0.3, 0.24, None, 2, 48000.));
-            b.push(membrane.tick(input, 220., 3., 0.1, 0., 1., 0.3, 0.24, None, 3, 48000.));
+            a.push(plate.tick(input, 220., 3., 0.1, 0., 0., 1., 0.3, 0.24, None, 2, 48000.));
+            b.push(membrane.tick(input, 220., 3., 0.1, 0., 0., 1., 0.3, 0.24, None, 3, 48000.));
         }
         let plate_at_plate = spectral_power(&a, 220. * 1.47);
         let membrane_at_plate = spectral_power(&b, 220. * 1.47);
@@ -584,6 +764,88 @@ mod tests {
         let plate_at_membrane = spectral_power(&a, 220. * 1.59);
         assert!(plate_at_plate > membrane_at_plate * 10.);
         assert!(membrane_at_membrane > plate_at_membrane * 10.);
+    }
+    fn ring(model: usize, drop: f32, count: usize) -> Vec<f32> {
+        let mut bank = ModalBank::new();
+        let mut drop = drop;
+        (0..count)
+            .map(|i| {
+                let input = if i == 0 { 1. } else { 0. };
+                drop *= (-1. / (MEMBRANE_DROP_TIME * 48000.)).exp();
+                bank.tick(
+                    input, 220., 3., 0.3, 0., drop, 1., 0.3, 0.24, None, model, 48000.,
+                )
+            })
+            .collect()
+    }
+    #[test]
+    fn material_tables_fit_and_ascend() {
+        for material in &MATERIALS {
+            let ratios = material.ratios;
+            assert!(ratios.len() <= MODES && ratios.len() % LANES == 0);
+            assert_eq!(ratios[0], 1.);
+            assert!(ratios.windows(2).all(|w| w[0] < w[1]));
+        }
+    }
+    #[test]
+    fn each_material_loses_its_highs_in_its_own_way() {
+        // How long a mode four times as high rings, next to the fundamental.
+        let share = |model: usize| {
+            let m = &MATERIALS[model];
+            m.life(4., 3., 0.3) / m.life(1., 3., 0.3)
+        };
+        let (plate, membrane, bell, crystal) = (share(2), share(3), share(4), share(5));
+        assert!(
+            crystal > plate * 1.2 && plate > bell * 1.1 && bell > membrane * 1.2,
+            "crystal {crystal}, plate {plate}, bell {bell}, membrane {membrane}"
+        );
+        let power = |x: &[f32]| x.iter().map(|x| x * x).sum::<f32>();
+        let kept = |model: usize| {
+            let x = ring(model, 0., 24000);
+            power(&x[14400..]) / power(&x[..9600])
+        };
+        for metal in [2, 4, 5] {
+            assert!(
+                kept(metal) > kept(3) * 10.,
+                "{metal}: {} {}",
+                kept(metal),
+                kept(3)
+            );
+        }
+    }
+    #[test]
+    fn a_struck_membrane_drops_to_its_pitch() {
+        let x = ring(3, 1., 48000);
+        let crossings = |x: &[f32]| {
+            let at: Vec<f32> = (1..x.len())
+                .filter(|&i| x[i - 1] < 0. && x[i] >= 0.)
+                .map(|i| i as f32 - x[i] / (x[i] - x[i - 1]))
+                .collect();
+            48000. * (at.len() - 1) as f32 / (at[at.len() - 1] - at[0])
+        };
+        // Late enough for only the fundamental to be left.
+        let cents = 1200. * (crossings(&x[19200..28800]) / 220.).log2();
+        assert!(cents.abs() < 3., "{cents} cents");
+        let start = ring(3, 1., 2400);
+        let sharp = spectral_power(&start, 220. * 2_f32.powf(1.4 / 12.));
+        let flat = spectral_power(&ring(3, 0., 2400), 220. * 2_f32.powf(1.4 / 12.));
+        assert!(sharp > flat * 1.2, "{sharp} {flat}");
+    }
+    #[test]
+    fn a_tube_has_odd_harmonics() {
+        let mut body = Body::new();
+        let x: Vec<f32> = (0..24000)
+            .map(|i| {
+                let input = if i == 0 { 1. } else { 0. };
+                body.tick(
+                    input, 220., 3., 0.1, 0., 0., 0., 1, 0., 0., 0.3, 0.3, None, 48000.,
+                )
+            })
+            .collect();
+        for odd in [1., 3., 5.] {
+            let even = spectral_power(&x, 220. * (odd + 1.));
+            assert!(spectral_power(&x, 220. * odd) > even * 100., "{odd}");
+        }
     }
     #[test]
     fn switching_models_makes_no_jump() {
@@ -596,7 +858,8 @@ mod tests {
                     (start..start + count).fold(0_f32, |largest, i| {
                         let input = (TAU * 110. * i as f32 / 48000.).sin() * 0.05;
                         let x = body.tick(
-                            input, 110., 3., 0.3, 0., 0., model, morph, 0.5, 0.3, 0.3, None, 48000.,
+                            input, 110., 3., 0.3, 0., 0., 1., model, morph, 0.5, 0.3, 0.3, None,
+                            48000.,
                         );
                         let step = (x - last).abs();
                         last = x;
@@ -629,7 +892,7 @@ mod tests {
                 i / 100 % 6
             };
             let x = body.tick(
-                input, 110., 3., 0.3, 0., 0., model, 0., 0.5, 0.3, 0.3, None, 48000.,
+                input, 110., 3., 0.3, 0., 0., 1., model, 0., 0.5, 0.3, 0.3, None, 48000.,
             );
             let step = (x - last).abs();
             last = x;
@@ -651,8 +914,8 @@ mod tests {
         let mut high = Vec::new();
         for i in 0..24000 {
             let input = if i == 0 { 1. } else { 0. };
-            low.push(a.tick(input, 220., 3., 0.1, 0., 1., 0., 0.24, None, 4, 48000.));
-            high.push(b.tick(input, 220., 3., 0.1, 0., 1., 1., 0.24, None, 4, 48000.));
+            low.push(a.tick(input, 220., 3., 0.1, 0., 0., 1., 0., 0.24, None, 4, 48000.));
+            high.push(b.tick(input, 220., 3., 0.1, 0., 0., 1., 1., 0.24, None, 4, 48000.));
         }
         let fundamental_ratio = spectral_power(&low, 220.) / spectral_power(&high, 220.);
         assert!((0.95..1.05).contains(&fundamental_ratio));

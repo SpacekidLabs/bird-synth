@@ -381,7 +381,7 @@ pub fn preset(index: usize) -> Patch {
     // Gains bring every patch to one loudness; tests/levels.rs keeps it.
     let changes: &[(Control, f32)] = match index {
         1 => &[
-            (Gain, -8.5),
+            (Gain, -7.9),
             (Exciter, 4.),
             (MaterialA, 4.),
             (MaterialB, 5.),
@@ -412,7 +412,7 @@ pub fn preset(index: usize) -> Patch {
             (Fold, 0.12),
         ],
         3 => &[
-            (Gain, -2.5),
+            (Gain, -3.7),
             (Exciter, 6.),
             (ExciterMorph, 0.08),
             (Density, 5.),
@@ -430,7 +430,7 @@ pub fn preset(index: usize) -> Patch {
             (MorphB, 0.45),
         ],
         4 => &[
-            (Gain, -17.6),
+            (Gain, -19.7),
             (Exciter, 5.),
             (Density, 24.),
             (MaterialA, 3.),
@@ -447,7 +447,7 @@ pub fn preset(index: usize) -> Patch {
             (Ring, 0.14),
         ],
         5 => &[
-            (Gain, -10.2),
+            (Gain, -10.7),
             (Exciter, 4.),
             (MaterialA, 0.),
             (MaterialB, 1.),
@@ -464,7 +464,7 @@ pub fn preset(index: usize) -> Patch {
             (Route5Amount, 0.5),
         ],
         6 => &[
-            (Gain, -22.0),
+            (Gain, -21.6),
             (Exciter, 6.),
             (Density, 38.),
             (MaterialA, 2.),
@@ -480,7 +480,7 @@ pub fn preset(index: usize) -> Patch {
             (Motion, 0.85),
         ],
         7 => &[
-            (Gain, -11.6),
+            (Gain, -10.9),
             (Exciter, 4.),
             (MaterialA, 5.),
             (MaterialB, 4.),

@@ -1,6 +1,6 @@
 //! Allocation-free, 12-voice coupled fractional-delay waveguide synthesis.
 use crate::controls::{is_discrete, Control::*, Patch, Shared, DESTS, ROUTES, SOURCES, SPECS};
-use crate::timbre::{Body, Excitation, Formants};
+use crate::timbre::{struck, Body, Excitation, Formants};
 use crate::tuning::{Scale, Snap};
 use std::{f32::consts::TAU, sync::atomic::Ordering};
 const MAX_DELAY: usize = 8192;
@@ -65,6 +65,7 @@ pub(crate) struct Guide {
     output: f32,
     tuning_key: [f32; 7],
     delay_samples: usize,
+    inverted: bool,
     fraction: f32,
     tone: f32,
     dispersion_coeff: f32,
@@ -80,6 +81,7 @@ impl Guide {
             output: 0.,
             tuning_key: [f32::NAN; 7],
             delay_samples: 2,
+            inverted: false,
             fraction: 0.,
             tone: 0.5,
             dispersion_coeff: 0.,
@@ -121,7 +123,9 @@ impl Guide {
                 // Steepen the loop's low-pass so that its fourth harmonic decays at
                 // the damper's rate, whatever the pitch.
                 let w = TAU * frequency.max(8.) / sr;
-                let loss = 6.9078 * damper * DAMPER_HIGHS * 3. / frequency.max(8.);
+                // An inverting tube goes round twice per period.
+                let loops = if material == 1 { 2. } else { 1. };
+                let loss = 6.9078 * damper * DAMPER_HIGHS * 3. / (frequency.max(8.) * loops);
                 let q = 1. - self.tone;
                 let r = q / (1. - q).powi(2) + 2. * loss / (4. * w).powi(2);
                 let q = (2. * r + 1. - (4. * r + 1.).sqrt()) / (2. * r);
@@ -147,8 +151,16 @@ impl Guide {
                 imag *= 0.45;
             }
             let filter_phase = lp_phase - imag.atan2(real);
-            let length =
-                ((std::f64::consts::TAU - filter_phase) / w).clamp(2., (MAX_DELAY - 2) as f64);
+            // A tube closed at one end inverts the wave on half the length, which
+            // leaves the odd harmonics. Very high notes have no room for that.
+            let half = (std::f64::consts::PI - filter_phase) / w;
+            self.inverted = material == 1 && half >= 2.;
+            let length = if self.inverted {
+                half
+            } else {
+                (std::f64::consts::TAU - filter_phase) / w
+            }
+            .clamp(2., (MAX_DELAY - 2) as f64);
             self.delay_samples = length.floor() as usize;
             // Linear interpolation itself has a frequency-dependent phase. Solve
             // its blend coefficient so that the complete loop is exactly 2π.
@@ -175,10 +187,12 @@ impl Guide {
         } else {
             dispersed
         };
+        let feedback = if self.inverted { -feedback } else { feedback };
         self.delay[self.write] = (excitation + wave * feedback).clamp(-16., 16.);
         self.write = (self.write + 1) % MAX_DELAY;
-        self.output = delayed;
-        delayed
+        // What comes back to the exciter, after the reflection.
+        self.output = if self.inverted { -delayed } else { delayed };
+        self.output
     }
 }
 /// Strength of the damper for a Release setting; none at the maximum.
@@ -278,6 +292,8 @@ impl Voice {
         self.base_frequency = crate::tuning::equal_temperament(note);
         self.channel = channel;
         self.velocity = velocity.clamp(0., 1.);
+        self.a.strike(self.velocity);
+        self.b.strike(self.velocity);
         self.pressure = 0.;
         self.gate = true;
         self.active = true;
@@ -305,8 +321,11 @@ impl Voice {
     fn restrike(&mut self, velocity: f32, age: u64) {
         let velocity = velocity.clamp(0., 1.);
         let ringing = self.level / (self.strike_level * RESTRIKE_LIMIT).max(1e-9);
-        self.excitation
-            .restrike((1. - ringing * ringing).clamp(RESTRIKE_FLOOR, 1.));
+        let strike = (1. - ringing * ringing).clamp(RESTRIKE_FLOOR, 1.);
+        self.excitation.restrike(strike);
+        // A ringing membrane is stretched already.
+        self.a.strike(velocity * strike);
+        self.b.strike(velocity * strike);
         self.glide[0] += self.velocity - velocity;
         self.glide[1] += self.timbre_env - 1.;
         self.glide[2] += self.pressure;
@@ -496,6 +515,7 @@ impl Voice {
                 pitch: base.log2() + tune / 12.,
             })
         };
+        let struck = struck(p.get(Exciter) as usize, morph);
         let a = self.a.tick(
             input + ca,
             fa,
@@ -503,6 +523,7 @@ impl Voice {
             p.get(DampingA),
             p.get(DispersionA),
             self.damper,
+            struck,
             p.get(MaterialA) as usize,
             ma,
             structure,
@@ -518,6 +539,7 @@ impl Voice {
             (p.get(DampingB) + mods[3] * 0.5).clamp(0., 1.),
             p.get(DispersionB),
             self.damper,
+            struck,
             p.get(MaterialB) as usize,
             mb,
             structure,
@@ -609,7 +631,8 @@ pub struct Engine {
     tuning: Option<Box<dyn crate::tuning::TuningSource>>,
     /// The master's scale per channel, read while scale snap is on.
     scales: [Scale; 16],
-    voices: [Voice; VOICES],
+    /// On the heap: too big for the stack of a host's thread.
+    voices: Vec<Voice>,
     sr: f32,
     counter: u64,
     lfo: f32,
@@ -635,7 +658,9 @@ impl Engine {
         Self {
             tuning: None,
             scales: [Scale::EMPTY; 16],
-            voices: std::array::from_fn(|i| Voice::new(1337 + i as u32 * 7919)),
+            voices: (0..VOICES)
+                .map(|i| Voice::new(1337 + i as u32 * 7919))
+                .collect(),
             sr,
             counter: 0,
             lfo: 0.,
