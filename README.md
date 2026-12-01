@@ -38,7 +38,7 @@ The old Settings tab, the patch-bay jacks and the on-screen keyboard are gone.
 
 | Host | Format | Result |
 | --- | --- | --- |
-| Ableton Live (macOS) | VST3 | Works: presets, automation, save and reopen, pitch bend, mod wheel, sustain, pressure and MTS-ESP |
+| Ableton Live (macOS) | VST3 | A build of the 0.4.0 code played there, briefly. 0.3.1 works: presets, automation, save and reopen, pitch bend, mod wheel, sustain, pressure and MTS-ESP |
 
 The CLAP is checked by an automated smoke test, but hasn't been tried in a CLAP host yet. Reports from other DAWs are welcome.
 
