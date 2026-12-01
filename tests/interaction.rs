@@ -15,7 +15,7 @@ fn frame(
     time: f64,
 ) {
     let input = RawInput {
-        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 860.))),
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1180., 720.))),
         events,
         time: Some(time),
         focused: true,
@@ -32,7 +32,7 @@ fn press(x: f32, y: f32, pressed: bool) -> Event {
     }
 }
 #[test]
-fn knob_drag_accumulates_and_does_not_snap_back_on_idle_frames() {
+fn a_bar_follows_the_drag_and_does_not_snap_back_on_idle_frames() {
     let ctx = Context::default();
     let mut state = EditorState::default();
     let mut p = Patch::default();
@@ -43,7 +43,10 @@ fn knob_drag_accumulates_and_does_not_snap_back_on_idle_frames() {
         &mut state,
         &mut p,
         &shared,
-        vec![Event::PointerMoved(pos2(82., 395.)), press(82., 395., true)],
+        vec![
+            Event::PointerMoved(pos2(150., 511.)),
+            press(150., 511., true),
+        ],
         0.1,
     );
     frame(
@@ -51,7 +54,7 @@ fn knob_drag_accumulates_and_does_not_snap_back_on_idle_frames() {
         &mut state,
         &mut p,
         &shared,
-        vec![Event::PointerMoved(pos2(82., 375.))],
+        vec![Event::PointerMoved(pos2(200., 511.))],
         0.2,
     );
     frame(
@@ -59,26 +62,26 @@ fn knob_drag_accumulates_and_does_not_snap_back_on_idle_frames() {
         &mut state,
         &mut p,
         &shared,
-        vec![Event::PointerMoved(pos2(82., 355.))],
+        vec![Event::PointerMoved(pos2(264., 511.))],
         0.3,
     );
     let dragged = p.get(Control::Brightness);
     assert!(
         dragged > 0.85,
-        "expected substantial accumulated movement, got {dragged}"
+        "the value must be under the pointer, got {dragged}"
     );
     frame(&ctx, &mut state, &mut p, &shared, vec![], 0.4);
     assert_eq!(
         p.get(Control::Brightness),
         dragged,
-        "holding the mouse still must not reset a knob"
+        "holding the mouse still must not reset a bar"
     );
     frame(
         &ctx,
         &mut state,
         &mut p,
         &shared,
-        vec![press(82., 355., false)],
+        vec![press(264., 511., false)],
         0.5,
     );
     assert_eq!(p.get(Control::Brightness), dragged);
@@ -90,27 +93,6 @@ fn keyboard_press_release_and_focus_loss_update_note_state() {
     let mut p = Patch::default();
     let s = Shared::default();
     frame(&ctx, &mut state, &mut p, &s, vec![], 0.);
-    frame(
-        &ctx,
-        &mut state,
-        &mut p,
-        &s,
-        vec![
-            Event::PointerMoved(pos2(175., 797.)),
-            press(175., 797., true),
-        ],
-        0.1,
-    );
-    assert_eq!(s.keys.load(Ordering::Relaxed), 1 << 12);
-    frame(
-        &ctx,
-        &mut state,
-        &mut p,
-        &s,
-        vec![press(175., 797., false)],
-        0.2,
-    );
-    assert_eq!(s.keys.load(Ordering::Relaxed), 0);
     frame(
         &ctx,
         &mut state,
@@ -175,13 +157,16 @@ fn a_drag_is_one_host_gesture() {
         gestures.apply(&before, &patch, down, host);
     };
     step(vec![], &mut host);
-    let start = vec![Event::PointerMoved(pos2(82., 395.)), press(82., 395., true)];
+    let start = vec![
+        Event::PointerMoved(pos2(150., 511.)),
+        press(150., 511., true),
+    ];
     step(start, &mut host);
-    for y in [385., 375., 365., 355.] {
-        step(vec![Event::PointerMoved(pos2(82., y))], &mut host);
+    for x in [180., 210., 240., 264.] {
+        step(vec![Event::PointerMoved(pos2(x, 511.))], &mut host);
         step(vec![], &mut host);
     }
-    step(vec![press(82., 355., false)], &mut host);
+    step(vec![press(264., 511., false)], &mut host);
     step(vec![], &mut host);
     let knob = Control::Brightness as usize;
     let count = |kind: &str| host.log.iter().filter(|l| **l == (kind, knob)).count();
@@ -190,14 +175,22 @@ fn a_drag_is_one_host_gesture() {
     assert_eq!(host.log.first(), Some(&("begin", knob)));
     assert_eq!(host.log.last(), Some(&("end", knob)));
     assert!(host.log.iter().all(|l| l.1 == knob));
-    // A click sets its parameter in a gesture of its own.
+    // Choosing from a list sets its parameter in a gesture of its own.
     host.log.clear();
+    let open = vec![
+        Event::PointerMoved(pos2(100., 286.)),
+        press(100., 286., true),
+    ];
+    step(open, &mut host);
+    step(vec![press(100., 286., false)], &mut host);
+    step(vec![], &mut host);
+    assert!(host.log.is_empty());
     let click = vec![
-        Event::PointerMoved(pos2(220., 260.)),
-        press(220., 260., true),
+        Event::PointerMoved(pos2(100., 366.)),
+        press(100., 366., true),
     ];
     step(click, &mut host);
-    step(vec![press(220., 260., false)], &mut host);
+    step(vec![press(100., 366., false)], &mut host);
     let exciter = Control::Exciter as usize;
     assert_eq!(
         host.log,
@@ -227,32 +220,32 @@ fn presets_are_saved_replaced_loaded_and_deleted_from_the_menu() {
             time += 0.4;
         }
     };
-    click(100., 125., &mut p); // Open the menu
-    click(480., 618., &mut p); // Save sound…
-    click(700., 618., &mut p); // Save
+    click(300., 38., &mut p); // Open the menu
+    click(560., 529., &mut p); // Save sound…
+    click(780., 529., &mut p); // Save
     assert_eq!(Library::at(&dir).entries.len(), 1);
     assert_eq!(Library::at(&dir).entries[0].name, "My sound");
     // Saving again under the same name asks first.
     p.set(Control::Brightness, 0.83);
-    click(480., 618., &mut p);
-    click(700., 618., &mut p);
+    click(560., 529., &mut p);
+    click(780., 529., &mut p);
     assert_eq!(
         Library::at(&dir).entries[0].patch.get(Control::Brightness),
         0.21
     );
-    click(700., 618., &mut p); // Replace
+    click(780., 529., &mut p); // Replace
     assert_eq!(
         Library::at(&dir).entries[0].patch.get(Control::Brightness),
         0.83
     );
     // Another instance, as in another project, loads it.
     p = Patch::default();
-    click(500., 213., &mut p);
+    click(580., 124., &mut p);
     assert_eq!(p.get(Control::Brightness), 0.83);
-    click(100., 125., &mut p);
-    click(798., 213., &mut p); // Delete asks first
+    click(300., 38., &mut p);
+    click(878., 124., &mut p); // Delete asks first
     assert_eq!(Library::at(&dir).entries.len(), 1);
-    click(700., 213., &mut p);
+    click(780., 124., &mut p);
     assert_eq!(Library::at(&dir).entries.len(), 0);
     assert_eq!(p.get(Control::Brightness), 0.83);
     std::fs::remove_dir_all(&dir).unwrap();
@@ -277,18 +270,68 @@ fn dice_respects_locks_and_back_restores_the_sound() {
             time += 0.4;
         }
     };
-    click(923., 131., &mut p); // Lock the exciter
+    click(1100., 38., &mut p); // Advanced
+    click(790., 547., &mut p); // Lock the exciter
     let before = p;
-    click(812., 125., &mut p);
+    click(600., 38., &mut p);
     assert_ne!(p.values, before.values);
     assert_eq!(p.get(Control::Brightness), before.get(Control::Brightness));
     assert_ne!(p.get(Control::Scan), before.get(Control::Scan));
     let first = p;
-    click(812., 125., &mut p);
+    click(600., 38., &mut p);
     p.set(Control::Gain, -20.);
-    click(870., 125., &mut p);
+    click(670., 38., &mut p);
     assert_eq!(p.get(Control::Gain), -20.);
     assert_eq!(p.get(Control::Scan), first.get(Control::Scan));
-    click(870., 125., &mut p);
+    click(670., 38., &mut p);
     assert_eq!(p.get(Control::Scan), before.get(Control::Scan));
+}
+
+#[test]
+fn a_macro_moves_its_controls_and_a_drag_back_restores_them() {
+    let ctx = Context::default();
+    let mut state = EditorState::default();
+    let mut p = Patch::default();
+    let shared = Shared::default();
+    let before = p;
+    // The strike macro is 337 wide from x = 36, and starts at the energy, 40%.
+    let at = |v: f32| 36. + 337. * v;
+    let mut time = 0.;
+    let mut step = |events: Vec<Event>, p: &mut Patch| {
+        frame(&ctx, &mut state, p, &shared, events, time);
+        time += 0.1;
+    };
+    step(vec![], &mut p);
+    let start = vec![
+        Event::PointerMoved(pos2(at(0.4), 137.)),
+        press(at(0.4), 137., true),
+    ];
+    step(start, &mut p);
+    step(vec![Event::PointerMoved(pos2(at(0.9), 137.))], &mut p);
+    step(vec![], &mut p);
+    assert!((p.get(Control::Energy) - 0.9).abs() < 0.01);
+    assert!(p.get(Control::DecayA) > before.get(Control::DecayA) * 2.);
+    step(vec![Event::PointerMoved(pos2(at(0.4), 137.))], &mut p);
+    step(vec![press(at(0.4), 137., false)], &mut p);
+    for (a, b) in p.values.iter().zip(before.values) {
+        assert!((a - b).abs() < 0.02, "{a} {b}");
+    }
+}
+#[test]
+fn every_control_is_on_the_advanced_page() {
+    let source = include_str!("../src/editor.rs");
+    let start = source.find("fn advanced(").unwrap();
+    let page = &source[start..source.find("fn computer_keyboard").unwrap()];
+    for i in 0..bird::controls::N {
+        let id = bird::controls::param_id(i);
+        if id.starts_with("route") {
+            continue;
+        }
+        let name: String = id
+            .split('_')
+            .map(|w| w[..1].to_uppercase() + &w[1..])
+            .collect();
+        assert!(page.contains(&format!("({name}, ")), "{name}");
+    }
+    assert!(page.contains("ROUTES.into_iter()"));
 }

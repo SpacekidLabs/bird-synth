@@ -27,6 +27,45 @@ const RATIOS: [[f32; MODES]; 6] = [
         1., 1.414, 1.732, 2.236, 2.828, 3.317, 4.123, 5.099, 6.403, 8.062, 10.05, 12.04,
     ],
 ];
+/// The partials of a model as ratio and strength, for drawing: the gains of the
+/// modal bank at middle pitch, before decay. Waveguides are drawn the same way.
+pub(crate) fn partials(
+    model: usize,
+    structure: f32,
+    scan: f32,
+    position: f32,
+    damping: f32,
+) -> [(f32, f32); MODES] {
+    // The waveguides have no structure and no scan.
+    let guide = model < 2;
+    std::array::from_fn(|i| {
+        let harmonic = (i + 1) as f32;
+        let ratio = if i == 0 {
+            1.
+        } else if guide {
+            RATIOS[model][i]
+        } else {
+            harmonic + (RATIOS[model][i] - harmonic) * structure
+        };
+        let gain = if i == 0 { 0.42 } else { 0.22 } * strength(i, scan, position, damping, guide);
+        (ratio, gain)
+    })
+}
+/// How strongly a mode sounds next to the fundamental.
+fn strength(i: usize, scan: f32, position: f32, damping: f32, guide: bool) -> f32 {
+    if i == 0 {
+        return 1.;
+    }
+    let focus = i as f32 / (MODES - 1) as f32 - scan;
+    let scan_gain = if guide {
+        1.
+    } else {
+        0.14 + 0.86 * (-focus * focus * 14.).exp()
+    };
+    let strike = 0.2 + 0.8 * ((i + 1) as f32 * PI * position).sin().abs();
+    let rolloff = (1. + i as f32 * (0.08 + damping * 0.22)).recip();
+    scan_gain * strike * rolloff
+}
 #[derive(Clone, Copy, Default)]
 struct Mode {
     re: f32,

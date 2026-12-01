@@ -2,7 +2,7 @@
 
 A semi-modular waveguide synthesizer plug-in for macOS (VST3 and CLAP). It combines tuned waveguides with morphing modal bodies, continuous and particle excitation, per-voice timbre modulation and MTS-ESP microtonal tuning.
 
-![BIRD Evolution interface](assets/bird-evolution.png)
+![BIRD front page](assets/bird-front.png)
 
 ## Install
 
@@ -27,7 +27,8 @@ The latest release is 0.3.1. This page describes the source on `main`, which is 
 - Scale snap, and parameter names and units in the host
 - Velocity that shapes brightness, contact and position without routing
 - The damper-style Release, and repeated notes that strike the ringing body
-- Matched levels between exciters, bodies and patches
+- Matched, louder levels between exciters, bodies and patches, and a peak limiter
+- A new interface: a front page with macros, and an Advanced page
 
 0.3.1 also has a Settings tab, since removed. To get the rest now, [build from source](#build-from-source).
 
@@ -49,22 +50,22 @@ The CLAP is checked by an automated smoke test, but hasn't been tried in a CLAP 
 
 ## Start here
 
-Load **Chromatic Weather**, **Molten Glass**, **Breathing Circuit**, or **Dust Cathedral** and hold a note. These are sustained evolving instruments, with different excitation and resonance behavior. Open **Evolution** to reshape the sound while it plays. Play with MIDI in your DAW or the on-screen keyboard.
+Load **Chromatic Weather**, **Molten Glass**, **Breathing Circuit**, or **Dust Cathedral** and hold a note. These are sustained evolving instruments, with different excitation and resonance behavior. Play with MIDI in your DAW, or with the computer keys **A W S E D F T G Y H U J K** (**Z** and **X** change the octave).
 
-- **Instrument:** eight excitation types, two body models, tuning, damping, decay, stereo space and output. Click the circular arrow beside a body name to select another model.
+- **Macros:** *Strike or sustain* sets the energy and scales both decays; *Material* goes through all six bodies, with B keeping its distance from A; *Movement* sets the motion and scales its rate. They move the ordinary controls, so a host records those.
+- **Front page:** the signal path, from the exciter through bodies A and B to the output. The bars of a body are its partials.
 - **Velocity:** harder notes are brighter, shorter in contact and struck nearer the edge, without any routing. A Velocity route to brightness, position or FM index takes the place of that part.
 - **Release:** note-off puts a damper on the bodies, so a note ends like a touched string or bell, highs first. Short values damp harder; the longest, *Ring out*, leaves the bodies alone.
-- **Evolution:** energy, particle density, FM ratio/index, exciter morph, wavefolding, body morph, modal structure, spectral scan, cross-ring modulation, vowel/formant filtering, LFO 2, random-motion rate and the timbre envelope.
-- **Patch Bay:** eight bipolar routes, nine sources and fifteen targets. Use the dropdowns or click a source jack followed by a destination. If every slot is occupied, a new cable replaces slot eight. Zero amount disconnects a route.
-- Drag knobs vertically; Shift gives fine adjustment, double-click resets. The instrument page shows four routing slots at a time; use the ROUTES 1–4 / 5–8 button to switch pages.
+- **Advanced:** every control, and eight bipolar modulation routes with nine sources and fifteen targets. A route at zero is off.
+- Drag a bar or click in it; Shift gives fine steps, double-click resets.
 
 ## Presets
 
-Click the preset name to open the menu. **Save sound…** stores the current sound in *Your presets*; saving under a taken name asks before replacing it, and the × on a row deletes its file after asking.
+Click the preset name to open the menu. **Save sound…** stores the current sound in *Your sounds*; saving under a taken name asks before replacing it, and the × on a row deletes its file after asking.
 
 Each preset is one `.birdpreset` file in `~/Library/Audio/Presets/SpaceKidLabs/BIRD` (**Show folder** opens it). To share one, send the file; to add one, put it in that folder and reopen the menu. Files from older versions load, with new parameters at their defaults.
 
-**Dice** rolls a new sound inside musical ranges. The buttons beside it lock the exciter, bodies, motion or output; the output level never changes. **Back** returns to the sound before the roll.
+**Dice** rolls a new sound inside musical ranges. *Keep when rolling* on the Advanced page locks the exciter, bodies, motion or output; the output level never changes. **Back** returns to the sound before the roll.
 
 ## MTS-ESP microtonal tuning
 
@@ -77,11 +78,11 @@ The footer shows **MTS-ESP CONNECTED** when a master is available.
 New notes use the master's frequencies and keyboard mapping; unmapped notes are
 ignored. Held and sustained notes, including release tails, follow tuning changes
 once per audio block. MIDI channels use their corresponding tuning tables;
-the computer/on-screen keyboard uses MIDI channel 16. Body tuning, pitch modulation
+the computer keyboard uses MIDI channel 16. Body tuning, pitch modulation
 and pitch bend remain relative to the tuned frequency. Without a master, BIRD uses
 A4 = 440 Hz equal temperament. Disconnecting the master also retunes active voices
 back to equal temperament. Tuning is supplied by the master, not saved in BIRD's
-preset. **Scale snap** on the Evolution page moves the upper modes of the modal bodies
+preset. **Scale snap** (*Snap to MTS-ESP scale*) on the Advanced page moves the upper modes of the modal bodies
 toward the nearest pitches of the master's scale, so a tuning sounds consonant with its
 own timbre. The fundamental stays put, and without a master it does nothing. Direct Scala file loading and MIDI tuning SysEx are not included.
 
@@ -130,7 +131,7 @@ To try a build, copy `dist/BIRD.vst3` into `~/Library/Audio/Plug-Ins/VST3/` or `
 
 ### Standalone app
 
-For development, `cargo run --release --bin bird` opens BIRD as an app. It isn't part of the installer. It uses the default audio output and plays from the on-screen keyboard or the keys **A W S E D F T G Y H U J K**, not external MIDI devices. It follows an MTS-ESP master like the plug-ins do.
+For development, `cargo run --release --bin bird` opens BIRD as an app. It isn't part of the installer. It uses the default audio output and plays from the keys **A W S E D F T G Y H U J K**, not external MIDI devices. It follows an MTS-ESP master like the plug-ins do.
 
 ## Source
 
@@ -141,6 +142,7 @@ For development, `cargo run --release --bin bird` opens BIRD as an app. It isn't
 - `src/presets.rs`: user preset files
 - `src/parameters.rs`: generated host parameter declarations
 - `src/editor.rs`: native custom egui interface
+- `src/macros.rs`: the front page's macros
 - `src/plugin.rs`: VST3/CLAP lifecycle, automation and MIDI
 - `tests/`: pointer/keyboard interaction, audio behavior and factory patch levels
 

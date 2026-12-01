@@ -6,6 +6,7 @@ mod plugin;
 pub mod presets;
 pub use plugin::Bird;
 
+pub mod macros;
 mod parameters;
 mod timbre;
 mod tuning;
