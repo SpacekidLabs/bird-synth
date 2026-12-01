@@ -21,24 +21,21 @@ It installs these two plug-ins and nothing else:
 
 ### What's in the release
 
-This page describes 0.4.0. New since 0.3.1:
+This page describes 0.5.0. New since 0.4.0:
 
-- User presets and Dice
-- Scale snap, and parameter names and units in the host
-- Velocity that shapes brightness, contact and position without routing
-- The damper-style Release, and repeated notes that strike the ringing body
-- Matched, louder levels between exciters, bodies and patches, and a peak limiter
-- A new interface: a front page with macros, and an Advanced page
+- Bodies with more modes and a decay for each material; a tube with the odd harmonics of a closed pipe
+- Bow, jet and reed listen to both bodies, and respond to each material in its own way
+- Nine more factory patches: struck, plucked and microtonal
+- A denser reverb with pre-delay
+- A clean output limiter that hears 1.5 ms ahead. The host is told about that delay and can compensate for it; when you play live, it adds to your latency
 
-The parameter IDs are the same, so projects made with 0.3.1 load with their settings, but they **sound different and change in level**, some by a lot. Turn the volume down before opening one, or keep 0.3.1 for it.
-
-The old Settings tab, the patch-bay jacks and the on-screen keyboard are gone.
+The parameters are the same 70 with the same IDs, so projects made with 0.4.0 load with their settings, but they **sound different and can change in level**. Keep 0.4.0 for a project whose sound must not change.
 
 ## Tested with
 
 | Host | Format | Result |
 | --- | --- | --- |
-| Ableton Live (macOS) | VST3 | A build of the 0.4.0 code played there, briefly. 0.3.1 works: presets, automation, save and reopen, pitch bend, mod wheel, sustain, pressure and MTS-ESP |
+| Ableton Live (macOS) | VST3 | 0.5.0 has not been tried in a DAW yet. A build of the 0.4.0 code played there, briefly. 0.3.1 works: presets, automation, save and reopen, pitch bend, mod wheel, sustain, pressure and MTS-ESP |
 
 The CLAP is checked by an automated smoke test, but hasn't been tried in a CLAP host yet. Reports from other DAWs are welcome.
 
@@ -101,7 +98,7 @@ own timbre. The fundamental stays put, and without a master it does nothing. Dir
 | Reactions | Wavefolding, cross-ring modulation, parallel/serial/feedback signal paths, and vowel-like formant filtering |
 | Motion | Two LFOs, a separate timbre-decay envelope, smoothed per-voice random motion, velocity, pressure and key tracking |
 | Routing | 8 bipolar routes × 9 sources × 15 destinations; timbral motion does not implicitly route into pitch |
-| Output | Low-pass, eight-line reverb with diffusion (Size sets its decay and pre-delay; the top dies first), width and output gain |
+| Output | Low-pass, eight-line reverb with diffusion (Size sets its decay and pre-delay; the top dies first), width, output gain and a limiter that hears 1.5 ms ahead |
 | Performance | 12 voices, repeated notes strike the ringing body, sustain, ±2-semitone pitch bend, mod wheel, channel/polyphonic pressure; a thirteenth note replaces the quietest releasing voice, or else the oldest |
 | Host | VST3 / CLAP, 70 automatable parameters, DAW state persistence |
 

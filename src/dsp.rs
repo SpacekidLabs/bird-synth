@@ -2,7 +2,7 @@
 use crate::controls::{is_discrete, Control::*, Patch, Shared, DESTS, ROUTES, SOURCES, SPECS};
 use crate::timbre::{struck, Body, Excitation, Formants, Touch};
 use crate::tuning::{Scale, Snap};
-use std::{f32::consts::TAU, sync::atomic::Ordering};
+use std::{collections::VecDeque, f32::consts::TAU, sync::atomic::Ordering};
 const MAX_DELAY: usize = 8192;
 const POLYPHONY: usize = 12;
 /// Spare voices let stolen ones fade out while their replacements start at once.
@@ -12,10 +12,15 @@ const STEAL_FADE: f32 = 0.004;
 const SPACE_FADE: f32 = 0.005;
 /// Fixed output gain, at 0 dB on the gain control.
 const OUTPUT: f32 = 5.7;
-/// The limiter leaves peaks below here alone and bends higher ones towards the ceiling.
-const KNEE: f32 = 0.5;
+/// The limiter leaves peaks below here, -3 dBFS, alone and eases higher ones under the ceiling.
+const KNEE: f32 = 0.708;
 /// The highest output sample, -1 dBFS.
 const CEILING: f32 = 0.891;
+/// Seconds the limiter hears ahead, to be quiet enough when a peak arrives. The plugin reports it
+/// to the host as latency.
+const LIMITER_AHEAD: f32 = 0.0015;
+/// Seconds it stays down after a peak, so that its gain doesn't move inside a low wave.
+const LIMITER_HOLD: f32 = 0.02;
 /// Seconds for the limiter to let go of a peak.
 const LIMITER_RELEASE: f32 = 0.2;
 /// At this velocity the built-in velocity response changes nothing.
@@ -633,26 +638,102 @@ fn limited(peak: f32) -> f32 {
     let over = (peak - KNEE).max(0.) / (CEILING - KNEE);
     peak.min(KNEE) + (CEILING - KNEE) * over.tanh()
 }
-/// A stereo-linked peak limiter without latency: it catches a peak at once and
-/// lets go slowly, so that loud chords get quieter instead of distorting.
+/// The mean of the last values.
+struct Mean {
+    values: Vec<f64>,
+    at: usize,
+    sum: f64,
+}
+impl Mean {
+    fn new(length: usize) -> Self {
+        Self {
+            values: vec![1.; length],
+            at: 0,
+            sum: length as f64,
+        }
+    }
+    fn tick(&mut self, x: f64) -> f64 {
+        self.sum += x - std::mem::replace(&mut self.values[self.at], x);
+        self.at = (self.at + 1) % self.values.len();
+        self.sum / self.values.len() as f64
+    }
+}
+/// A stereo-linked peak limiter that hears a little ahead: its gain glides down to
+/// what a peak needs before the peak arrives, and back up slowly after it, so that
+/// loud chords get quieter instead of distorting.
 struct Limiter {
+    /// The sound on its way to the output.
+    ahead: Vec<(f32, f32)>,
+    at: usize,
+    /// When and how low the gain must go, lowest first: a sliding minimum.
+    low: VecDeque<(u64, f32)>,
+    window: u64,
+    now: u64,
     gain: f32,
     release: f32,
+    /// Two in a row: the gain starts and stops moving gently too.
+    smooth: [Mean; 2],
 }
 impl Limiter {
+    /// The delay in samples.
+    fn latency(sr: f32) -> usize {
+        ((LIMITER_AHEAD * sr).round() as usize).max(1)
+    }
     fn new(sr: f32) -> Self {
+        let latency = Self::latency(sr);
+        let hold = (LIMITER_HOLD * sr) as usize;
+        let window = latency + 1 + hold;
         Self {
+            ahead: vec![(0., 0.); latency],
+            at: 0,
+            low: VecDeque::with_capacity(window + 1),
+            window: window as u64,
+            now: 0,
             gain: 1.,
             release: 1. - (-1. / (LIMITER_RELEASE * sr)).exp(),
+            // Together they reach back over the delay and no further.
+            smooth: [
+                Mean::new(latency / 2 + 1),
+                Mean::new(latency - latency / 2 + 1),
+            ],
+        }
+    }
+    fn reset(&mut self) {
+        self.ahead.fill((0., 0.));
+        self.low.clear();
+        self.gain = 1.;
+        for mean in &mut self.smooth {
+            mean.values.fill(1.);
+            mean.sum = mean.values.len() as f64;
         }
     }
     fn tick(&mut self, l: f32, r: f32) -> (f32, f32) {
-        self.gain += (1. - self.gain) * self.release;
+        let finite = |x: f32| if x.is_finite() { x } else { 0. };
+        let (l, r) = (finite(l), finite(r));
         let peak = l.abs().max(r.abs());
-        if peak > KNEE {
-            self.gain = self.gain.min(limited(peak) / peak);
+        let need = if peak > KNEE {
+            limited(peak) / peak
+        } else {
+            1.
+        };
+        self.now += 1;
+        while self.low.back().is_some_and(|&(_, gain)| gain >= need) {
+            self.low.pop_back();
         }
-        (l * self.gain, r * self.gain)
+        self.low.push_back((self.now, need));
+        while self.low[0].0 + self.window <= self.now {
+            self.low.pop_front();
+        }
+        self.gain += (1. - self.gain) * self.release;
+        self.gain = self.gain.min(self.low[0].1);
+        let [first, second] = &mut self.smooth;
+        let gain = second.tick(first.tick(self.gain as f64)) as f32;
+        let (l, r) = std::mem::replace(&mut self.ahead[self.at], (l, r));
+        self.at = (self.at + 1) % self.ahead.len();
+        (
+            (l * gain).clamp(-CEILING, CEILING),
+            (r * gain).clamp(-CEILING, CEILING),
+        )
     }
 }
 pub struct Engine {
@@ -745,6 +826,10 @@ impl Engine {
             .store(connected as u32, Ordering::Relaxed);
     }
 
+    /// How late the sound is, in samples, because the limiter hears ahead.
+    pub fn latency(sr: f32) -> usize {
+        Limiter::latency(sr)
+    }
     pub fn reset(&mut self) {
         for v in &mut self.voices {
             v.active = false;
@@ -756,7 +841,7 @@ impl Engine {
         self.fx.reset();
         self.flushing = false;
         self.fx_gain = 1.;
-        self.limiter.gain = 1.;
+        self.limiter.reset();
         self.filter = [0.; 2];
         self.lfo = 0.;
         self.lfo2 = 0.;
@@ -1045,10 +1130,64 @@ mod tests {
         }
     }
     #[test]
+    fn limiter_turns_a_sudden_peak_down_smoothly_at_every_rate() {
+        for sr in [8000., 44100., 48000., 96000., 192000.] {
+            let mut limiter = Limiter::new(sr);
+            let late = Limiter::latency(sr);
+            let start = late * 4;
+            let mut last = 1_f32;
+            for i in 0..(sr * 0.5) as usize {
+                // A steady part, whose gain can be read, with a 12 dB burst.
+                let x = if (start..start + 5).contains(&i) {
+                    2.
+                } else {
+                    0.5
+                };
+                let (l, r) = limiter.tick(x, -x);
+                assert!(l.abs() <= CEILING && r == -l);
+                if i < late {
+                    continue;
+                }
+                let sent = i - late;
+                let input = if (start..start + 5).contains(&sent) {
+                    2.
+                } else {
+                    0.5
+                };
+                let gain = l / input;
+                assert!(
+                    (gain - last).abs() < 2.5 / late as f32,
+                    "{sr}: {last} {gain}"
+                );
+                // It moves only once the peak can be heard coming.
+                assert!(sent + late >= start || gain == 1., "{sr}: {gain}");
+                last = gain;
+            }
+            assert!(last > 0.8, "{sr}: {last}");
+        }
+    }
+    #[test]
+    fn limiter_reset_drops_the_sound_on_its_way() {
+        let mut limiter = Limiter::new(48000.);
+        for _ in 0..500 {
+            limiter.tick(3., f32::NAN);
+        }
+        limiter.reset();
+        for _ in 0..500 {
+            assert_eq!(limiter.tick(0., 0.), (0., 0.));
+        }
+        let late = Limiter::latency(48000.);
+        let out = (0..=late).map(|_| limiter.tick(0.5, 0.5)).last();
+        assert_eq!(out, Some((0.5, 0.5)));
+    }
+    #[test]
     fn limiter_leaves_quiet_sound_alone() {
         let mut limiter = Limiter::new(48000.);
-        for x in [0., 0.1, -0.3, KNEE] {
-            assert_eq!(limiter.tick(x, -x), (x, -x));
+        let late = Limiter::latency(48000.);
+        let input = |i: usize| (i as f32 * 0.07).sin() * KNEE;
+        for i in 0..4800 {
+            let x = if i < late { 0. } else { input(i - late) };
+            assert_eq!(limiter.tick(input(i), -input(i)), (x, -x));
         }
     }
     #[test]

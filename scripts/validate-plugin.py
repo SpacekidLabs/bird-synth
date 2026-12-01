@@ -19,6 +19,7 @@ class Output(c.Structure): _fields_=[('context',V),('push',F(B,V,V))]
 class Buffer(c.Structure): _fields_=[('data32',c.POINTER(c.POINTER(c.c_float))),('data64',V),('channels',U),('latency',U),('constant',c.c_uint64)]
 class Process(c.Structure): _fields_=[('time',c.c_int64),('frames',U),('transport',V),('inputs',V),('outputs',c.POINTER(Buffer)),('input_count',U),('output_count',U),('events_in',c.POINTER(Input)),('events_out',c.POINTER(Output))]
 class Params(c.Structure): _fields_=[('count',F(U,V))]
+class Latency(c.Structure): _fields_=[('get',F(U,V))]
 class State(c.Structure): _fields_=[('save',F(B,V,V)),('load',F(B,V,V))]
 class WriteStream(c.Structure): _fields_=[('context',V),('write',F(c.c_int64,V,V,c.c_uint64))]
 class ReadStream(c.Structure): _fields_=[('context',V),('read',F(c.c_int64,V,V,c.c_uint64))]
@@ -41,6 +42,8 @@ params=c.cast(plugin.extension(plugin_ptr,b'clap.params'),c.POINTER(Params)).con
 count=params.count(plugin_ptr)
 assert count==70, count
 assert plugin.activate(plugin_ptr,48000.,1,256)
+latency=c.cast(plugin.extension(plugin_ptr,b'clap.latency'),c.POINTER(Latency)).contents.get(plugin_ptr)
+assert latency==72, latency
 assert plugin.start(plugin_ptr)
 left=(c.c_float*256)(); right=(c.c_float*256)()
 channels=(c.POINTER(c.c_float)*2)(left,right)

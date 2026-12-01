@@ -446,9 +446,9 @@ impl EditorState {
             let y = 28. + row as f32 * 12.;
             c.fill(724., y, 250., 8., 0., LINE);
             c.fill(724., y, 250. * part, 8., 0., INK);
-            // The limiter works above -6 dBFS.
-            if part > 0.9 {
-                c.fill(949., y, 250. * part - 225., 8., 0., BODY_A);
+            // The limiter works above -3 dBFS.
+            if part > 0.95 {
+                c.fill(961.5, y, 250. * part - 237.5, 8., 0., BODY_A);
             }
         }
         if s.mts_connected.load(Ordering::Relaxed) > 0 {
@@ -1280,7 +1280,7 @@ impl EditorState {
                             "12-TET, until an MTS-ESP master is there"
                         },
                     ),
-                    ("Level meter", "Red from -6 dBFS, where the limiter works"),
+                    ("Level meter", "Red from -3 dBFS, where the limiter works"),
                     (
                         "Version",
                         concat!("BIRD ", env!("CARGO_PKG_VERSION"), ", VST3 and CLAP"),

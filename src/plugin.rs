@@ -166,8 +166,9 @@ impl Plugin for Bird {
         &mut self,
         _: &AudioIOLayout,
         config: &BufferConfig,
-        _: &mut impl InitContext<Self>,
+        context: &mut impl InitContext<Self>,
     ) -> bool {
+        context.set_latency_samples(Engine::latency(config.sample_rate) as u32);
         self.engine = Engine::with_mts_esp(config.sample_rate);
         self.shared
             .sample_rate
