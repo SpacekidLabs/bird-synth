@@ -10,7 +10,7 @@ You need a Mac with macOS 11 or later (Apple Silicon or Intel) and a DAW that ho
 
 1. Download `BIRD-<version>-universal.pkg` from [Releases](https://github.com/SpacekidLabs/bird-synth/releases).
 2. Open it. The installer isn't signed with an Apple developer certificate, so macOS blocks it the first time. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. On macOS 14 or earlier you can instead right-click the file and choose **Open**.
-3. Restart your DAW or rescan its plug-ins. BIRD shows up as an instrument, by *Bird Instruments*.
+3. Restart your DAW or rescan its plug-ins. BIRD shows up as an instrument, by *SpaceKidLabs*.
 
 It installs these two plug-ins and nothing else:
 
@@ -62,7 +62,7 @@ Load **Chromatic Weather**, **Molten Glass**, **Breathing Circuit**, or **Dust C
 
 Click the preset name to open the menu. **Save sound…** stores the current sound in *Your presets*; saving under a taken name asks before replacing it, and the × on a row deletes its file after asking.
 
-Each preset is one `.birdpreset` file in `~/Library/Audio/Presets/Bird Instruments/BIRD` (**Show folder** opens it). To share one, send the file; to add one, put it in that folder and reopen the menu. Files from older versions load, with new parameters at their defaults.
+Each preset is one `.birdpreset` file in `~/Library/Audio/Presets/SpaceKidLabs/BIRD` (**Show folder** opens it). To share one, send the file; to add one, put it in that folder and reopen the menu. Files from older versions load, with new parameters at their defaults.
 
 **Dice** rolls a new sound inside musical ranges. The buttons beside it lock the exciter, bodies, motion or output; the output level never changes. **Back** returns to the sound before the roll.
 

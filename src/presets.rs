@@ -74,7 +74,7 @@ pub struct Library {
 impl Library {
     pub fn user() -> Self {
         let dir = std::env::var_os("HOME")
-            .map(|home| Path::new(&home).join("Library/Audio/Presets/Bird Instruments/BIRD"));
+            .map(|home| Path::new(&home).join("Library/Audio/Presets/SpaceKidLabs/BIRD"));
         Self::new(dir)
     }
     pub fn at(dir: impl Into<PathBuf>) -> Self {

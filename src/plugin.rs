@@ -109,7 +109,7 @@ impl Bird {
 }
 impl Plugin for Bird {
     const NAME: &'static str = "BIRD";
-    const VENDOR: &'static str = "Bird Instruments";
+    const VENDOR: &'static str = "SpaceKidLabs";
     const URL: &'static str = "";
     const EMAIL: &'static str = "";
     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
