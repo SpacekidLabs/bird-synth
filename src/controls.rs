@@ -394,7 +394,7 @@ pub fn preset(index: usize) -> Patch {
     // Gains bring every patch to one loudness; tests/levels.rs keeps it.
     let changes: &[(Control, f32)] = match index {
         1 => &[
-            (Gain, -7.9),
+            (Gain, -6.9),
             (Exciter, 4.),
             (MaterialA, 4.),
             (MaterialB, 5.),
@@ -409,7 +409,7 @@ pub fn preset(index: usize) -> Patch {
             (Route5Amount, 0.62),
         ],
         2 => &[
-            (Gain, -17.8),
+            (Gain, -17.5),
             (Exciter, 7.),
             (MaterialA, 1.),
             (MaterialB, 3.),
@@ -425,7 +425,7 @@ pub fn preset(index: usize) -> Patch {
             (Fold, 0.12),
         ],
         3 => &[
-            (Gain, -8.1),
+            (Gain, -5.7),
             (Exciter, 6.),
             (ExciterMorph, 0.25),
             (Density, 5.),
@@ -443,7 +443,7 @@ pub fn preset(index: usize) -> Patch {
             (MorphB, 0.45),
         ],
         4 => &[
-            (Gain, -19.7),
+            (Gain, -19.4),
             (Exciter, 5.),
             (Density, 24.),
             (MaterialA, 3.),
@@ -460,7 +460,7 @@ pub fn preset(index: usize) -> Patch {
             (Ring, 0.14),
         ],
         5 => &[
-            (Gain, -10.7),
+            (Gain, -10.5),
             (Exciter, 4.),
             (MaterialA, 0.),
             (MaterialB, 1.),
@@ -523,7 +523,7 @@ pub fn preset(index: usize) -> Patch {
             (Space, 0.28),
         ],
         8 => &[
-            (Gain, -18.1),
+            (Gain, -16.8),
             (Exciter, 1.),
             (MaterialB, 0.),
             (TuneB, 0.),
@@ -641,7 +641,7 @@ pub fn preset(index: usize) -> Patch {
             (Size, 0.5),
         ],
         16 => &[
-            (Gain, -7.0),
+            (Gain, -6.6),
             (Exciter, 3.),
             (MaterialA, 4.),
             (MaterialB, 4.),
@@ -663,7 +663,7 @@ pub fn preset(index: usize) -> Patch {
         // Made for other tunings: no detuning, no motion, and the upper modes of
         // the first two follow the master's scale.
         18 => &[
-            (Gain, -9.0),
+            (Gain, -8.8),
             (Exciter, 3.),
             (MaterialA, 4.),
             (MaterialB, 5.),

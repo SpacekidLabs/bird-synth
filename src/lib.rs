@@ -8,5 +8,6 @@ pub use plugin::Bird;
 
 pub mod macros;
 mod parameters;
+mod space;
 mod timbre;
 mod tuning;

@@ -101,7 +101,7 @@ own timbre. The fundamental stays put, and without a master it does nothing. Dir
 | Reactions | Wavefolding, cross-ring modulation, parallel/serial/feedback signal paths, and vowel-like formant filtering |
 | Motion | Two LFOs, a separate timbre-decay envelope, smoothed per-voice random motion, velocity, pressure and key tracking |
 | Routing | 8 bipolar routes × 9 sources × 15 destinations; timbral motion does not implicitly route into pitch |
-| Output | Low-pass, four-line stereo diffusion, width and output gain |
+| Output | Low-pass, eight-line reverb with diffusion (Size sets its decay and pre-delay; the top dies first), width and output gain |
 | Performance | 12 voices, repeated notes strike the ringing body, sustain, ±2-semitone pitch bend, mod wheel, channel/polyphonic pressure; a thirteenth note replaces the quietest releasing voice, or else the oldest |
 | Host | VST3 / CLAP, 70 automatable parameters, DAW state persistence |
 
@@ -142,6 +142,7 @@ For development, `cargo run --release --bin bird` opens BIRD as an app. It isn't
 - `src/controls.rs`: parameter map and twenty-one factory patches
 - `src/dice.rs`: random patches with locked sections
 - `src/presets.rs`: user preset files
+- `src/space.rs`: reverb
 - `src/parameters.rs`: generated host parameter declarations
 - `src/editor.rs`: native custom egui interface
 - `src/macros.rs`: the front page's macros

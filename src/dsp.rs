@@ -655,42 +655,6 @@ impl Limiter {
         (l * self.gain, r * self.gain)
     }
 }
-struct SpaceEffect {
-    lines: [Vec<f32>; 4],
-    positions: [usize; 4],
-    damp: [f32; 4],
-    lengths: [usize; 4],
-}
-impl SpaceEffect {
-    fn new(sr: f32) -> Self {
-        let lengths = [0.0713, 0.0897, 0.1071, 0.1313].map(|s| (s * sr) as usize);
-        Self {
-            lines: std::array::from_fn(|i| vec![0.; lengths[i]]),
-            positions: [0; 4],
-            damp: [0.; 4],
-            lengths,
-        }
-    }
-    fn reset(&mut self) {
-        for l in &mut self.lines {
-            l.fill(0.);
-        }
-        self.positions = [0; 4];
-        self.damp = [0.; 4];
-    }
-    fn tick(&mut self, l: f32, r: f32, size: f32) -> (f32, f32) {
-        let v: [f32; 4] = std::array::from_fn(|i| self.lines[i][self.positions[i]]);
-        let sum = v.iter().sum::<f32>() * 0.5;
-        let fb = 0.45 + size * 0.49;
-        for i in 0..4 {
-            self.damp[i] += 0.42 * ((sum - v[i]) - self.damp[i]);
-            self.lines[i][self.positions[i]] =
-                (if i % 2 == 0 { l } else { r }) * 0.25 + self.damp[i] * fb;
-            self.positions[i] = (self.positions[i] + 1) % self.lengths[i];
-        }
-        (v[0] + v[2], v[1] + v[3])
-    }
-}
 pub struct Engine {
     tuning: Option<Box<dyn crate::tuning::TuningSource>>,
     /// The master's scale per channel, read while scale snap is on.
@@ -702,7 +666,7 @@ pub struct Engine {
     lfo: f32,
     lfo2: f32,
     formants: Formants,
-    fx: SpaceEffect,
+    fx: crate::space::Space,
     /// All sound off fades the reverb out, empties it and fades it back in.
     flushing: bool,
     fx_gain: f32,
@@ -730,7 +694,7 @@ impl Engine {
             lfo: 0.,
             lfo2: 0.,
             formants: Formants::new(),
-            fx: SpaceEffect::new(sr),
+            fx: crate::space::Space::new(sr),
             flushing: false,
             fx_gain: 1.,
             limiter: Limiter::new(sr),
