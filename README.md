@@ -21,7 +21,7 @@ It installs these two plug-ins and nothing else:
 
 ### What's in the release
 
-The latest release is 0.3.1. This page describes the source on `main`, which is ahead of it and will become 0.4.0. Not in 0.3.1:
+This page describes 0.4.0. New since 0.3.1:
 
 - User presets and Dice
 - Scale snap, and parameter names and units in the host
@@ -30,7 +30,9 @@ The latest release is 0.3.1. This page describes the source on `main`, which is 
 - Matched, louder levels between exciters, bodies and patches, and a peak limiter
 - A new interface: a front page with macros, and an Advanced page
 
-0.3.1 also has a Settings tab, since removed. To get the rest now, [build from source](#build-from-source).
+The parameter IDs are the same, so projects made with 0.3.1 load with their settings, but they **sound different and change in level**, some by a lot. Turn the volume down before opening one, or keep 0.3.1 for it.
+
+The old Settings tab, the patch-bay jacks and the on-screen keyboard are gone.
 
 ## Tested with
 
@@ -73,7 +75,7 @@ BIRD automatically follows an active MTS-ESP master (for example, MTS-ESP Mini).
 [official MTS-ESP installers](https://github.com/ODDSound/MTS-ESP/tree/main/libMTS),
 then start BIRD and load a tuning in your master. If you install the library while
 BIRD or your DAW is open, restart it so the client can discover the library.
-The footer shows **MTS-ESP CONNECTED** when a master is available.
+**MTS-ESP connected** shows under the level meter when a master is available.
 
 New notes use the master's frequencies and keyboard mapping; unmapped notes are
 ignored. Held and sustained notes, including release tails, follow tuning changes

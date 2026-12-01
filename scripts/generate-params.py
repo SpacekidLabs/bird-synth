@@ -17,7 +17,8 @@ use nih_plug_egui::EguiState;
 use std::sync::Arc;
 #[derive(Params)]
 pub(crate) struct BirdParams {
-    #[persist="editor-state"]
+    // The window of 0.4.0; the taller one before it was saved as "editor-state".
+    #[persist="editor-window"]
     pub(crate) editor:Arc<EguiState>,
 FIELDS
 }

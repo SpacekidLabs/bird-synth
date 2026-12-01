@@ -448,6 +448,9 @@ impl EditorState {
                 c.fill(949., y, 250. * part - 225., 8., 0., BODY_A);
             }
         }
+        if s.mts_connected.load(Ordering::Relaxed) > 0 {
+            c.right(974., 49., 11., "MTS-ESP connected", BODY_B);
+        }
         if c.key(ui, "help", 990., 16., 44., 44., "?", self.help) {
             self.help = !self.help;
         }
