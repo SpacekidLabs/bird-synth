@@ -46,10 +46,18 @@ fn clean_name(name: &str) -> String {
     printable.trim().chars().take(MAX_NAME).collect()
 }
 fn file_name(name: &str) -> String {
+    // Windows also refuses these characters, and a name ending in a dot or space. Only there, so file names
+    // already saved on a Mac stay the same.
+    let unsafe_chars = if cfg!(windows) { "/\\:*?\"<>|" } else { "/\\:" };
     let safe: String = name
         .chars()
-        .map(|c| if "/\\:".contains(c) { '-' } else { c })
+        .map(|c| if unsafe_chars.contains(c) { '-' } else { c })
         .collect();
+    let safe = if cfg!(windows) {
+        safe.trim_end_matches(['.', ' '])
+    } else {
+        &safe
+    };
     format!("{}.{EXTENSION}", safe.trim_start_matches('.'))
 }
 
