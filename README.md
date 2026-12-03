@@ -4,6 +4,8 @@ A semi-modular waveguide synthesizer plug-in for macOS (VST3 and CLAP). It combi
 
 ![BIRD front page](assets/bird-front.png)
 
+Watch and listen: [BIRD playing Satie's Gnossienne No. 1](https://www.youtube.com/watch?v=eVLXl1VvUfA).
+
 ## Install
 
 You need a Mac with macOS 11 or later (Apple Silicon or Intel) and a DAW that hosts VST3 or CLAP instruments.
