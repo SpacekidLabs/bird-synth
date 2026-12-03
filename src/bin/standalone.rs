@@ -1,7 +1,7 @@
 use bird::{
     controls::{Patch, Shared},
     dsp::Engine,
-    editor::{EditorState, HEIGHT, WIDTH},
+    editor::{EditorState, HEIGHT, MIN_HEIGHT, MIN_WIDTH, WIDTH},
     presets::Library,
 };
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -16,7 +16,7 @@ struct App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &eframe::egui::Context, _: &mut eframe::Frame) {
         let mut p = self.shared.read();
-        self.state.draw(ctx, &mut p, &self.shared);
+        self.state.draw(ctx, &mut p, &self.shared, None);
         self.shared.write(&p);
         if ctx.input(|i| i.key_pressed(eframe::egui::Key::F12)) {
             ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Screenshot(Default::default()));
@@ -112,7 +112,7 @@ fn main() -> eframe::Result<()> {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("BIRD — Waveguide Laboratory")
             .with_inner_size([WIDTH, HEIGHT])
-            .with_min_inner_size([960., 645.]),
+            .with_min_inner_size([MIN_WIDTH, MIN_HEIGHT]),
         ..Default::default()
     };
     eframe::run_native(

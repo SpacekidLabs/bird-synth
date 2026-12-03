@@ -8,10 +8,14 @@ use crate::macros::{Macro, MACROS};
 use crate::presets::{Library, SaveError};
 use crate::timbre;
 use nih_plug_egui::egui::*;
+use nih_plug_egui::{resizable_window::ResizableWindow, EguiState};
 use std::sync::{atomic::Ordering, Arc};
 
 pub const WIDTH: f32 = 1180.;
 pub const HEIGHT: f32 = 720.;
+/// The smallest window, plugin or standalone.
+pub const MIN_WIDTH: f32 = 960.;
+pub const MIN_HEIGHT: f32 = 645.;
 const BG: Color32 = Color32::from_rgb(230, 234, 232);
 const PANEL: Color32 = Color32::from_rgb(248, 250, 249);
 const INK: Color32 = Color32::from_rgb(24, 33, 30);
@@ -341,7 +345,14 @@ impl EditorState {
             None => patch_name(self.preset),
         }
     }
-    pub fn draw(&mut self, ctx: &Context, p: &mut Patch, shared: &Shared) {
+    /// `resize` is the plugin window's state; the standalone app leaves it out.
+    pub fn draw(
+        &mut self,
+        ctx: &Context,
+        p: &mut Patch,
+        shared: &Shared,
+        resize: Option<&EguiState>,
+    ) {
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
         self.loaded_this_frame = false;
         if !self.fonts_set {
@@ -367,37 +378,49 @@ impl EditorState {
         visual.override_text_color = Some(INK);
         visual.selection.bg_fill = LINE;
         ctx.set_visuals(visual);
-        CentralPanel::default()
-            .frame(Frame::NONE.fill(BG))
-            .show(ctx, |ui| {
-                let avail = ui.available_size();
-                let scale = (avail.x / WIDTH).min(avail.y / HEIGHT);
-                let c = Canvas {
-                    p: ui.painter().clone(),
-                    origin: ui.min_rect().min
-                        + vec2(
-                            (avail.x - WIDTH * scale) / 2.,
-                            (avail.y - HEIGHT * scale) / 2.,
-                        ),
-                    s: scale,
-                };
-                c.fill(0., 0., WIDTH, HEIGHT, 0., BG);
-                self.header(ui, &c, p, shared);
-                if self.advanced {
-                    self.advanced(ui, &c, p, shared);
-                } else {
-                    self.front(ui, &c, p, shared);
-                }
-                if self.menu.is_some() {
-                    self.dropdown(ui, &c, p);
-                }
-                if self.preset_open {
-                    self.preset_menu(ui, &c, p);
-                }
-                if self.help {
-                    self.help_panel(ui, &c, shared);
-                }
-            });
+        let body = |ui: &mut Ui| {
+            let avail = ui.available_size();
+            let scale = (avail.x / WIDTH).min(avail.y / HEIGHT);
+            let c = Canvas {
+                p: ui.painter().clone(),
+                origin: ui.min_rect().min
+                    + vec2(
+                        (avail.x - WIDTH * scale) / 2.,
+                        (avail.y - HEIGHT * scale) / 2.,
+                    ),
+                s: scale,
+            };
+            c.fill(0., 0., WIDTH, HEIGHT, 0., BG);
+            self.header(ui, &c, p, shared);
+            if self.advanced {
+                self.advanced(ui, &c, p, shared);
+            } else {
+                self.front(ui, &c, p, shared);
+            }
+            if self.menu.is_some() {
+                self.dropdown(ui, &c, p);
+            }
+            if self.preset_open {
+                self.preset_menu(ui, &c, p);
+            }
+            if self.help {
+                self.help_panel(ui, &c, shared);
+            }
+        };
+        match resize {
+            // In a plugin the host owns the window, so a corner asks it for a new size.
+            // The drawing scales to whatever it gets, as in the standalone window.
+            Some(state) => {
+                ResizableWindow::new("bird-resize")
+                    .min_size(vec2(MIN_WIDTH, MIN_HEIGHT))
+                    .show(ctx, state, body);
+            }
+            None => {
+                CentralPanel::default()
+                    .frame(Frame::NONE.fill(BG))
+                    .show(ctx, body);
+            }
+        }
         if p.values != before.values && !self.loaded_this_frame {
             self.modified = true;
         }
