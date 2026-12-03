@@ -23,7 +23,13 @@ It installs these two plug-ins and nothing else:
 
 ### What's in the release
 
-This page describes 0.5.0. New since 0.4.0:
+This page describes 0.6.0. New since 0.5.0:
+
+- A resizable window: drag the grip in the bottom-right corner. An outline and the new size show while you drag, and the window resizes when you let go. It keeps its shape, from 960 to 2360 pixels wide, and the size is saved with your project
+
+The sound is the same as 0.5.0, so projects made with 0.5.0 sound the same.
+
+New in 0.5.0, since 0.4.0:
 
 - Bodies with more modes and a decay for each material; a tube with the odd harmonics of a closed pipe
 - Bow, jet and reed listen to both bodies, and respond to each material in its own way
@@ -37,7 +43,7 @@ The parameters are the same 70 with the same IDs, so projects made with 0.4.0 lo
 
 | Host | Format | Result |
 | --- | --- | --- |
-| Ableton Live (macOS) | VST3 | 0.5.0 was tested there by hand. 0.3.1 works: presets, automation, save and reopen, pitch bend, mod wheel, sustain, pressure and MTS-ESP |
+| Ableton Live (macOS) | VST3 | 0.6.0's resizing and 0.5.0 were tested there by hand. 0.3.1 works: presets, automation, save and reopen, pitch bend, mod wheel, sustain, pressure and MTS-ESP |
 
 The CLAP is checked by an automated smoke test, but hasn't been tried in a CLAP host yet. Reports from other DAWs are welcome.
 
