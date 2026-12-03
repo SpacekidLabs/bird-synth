@@ -9,6 +9,7 @@ use crate::presets::{Library, SaveError};
 use crate::timbre;
 use nih_plug_egui::egui::*;
 use nih_plug_egui::EguiState;
+use crate::update_check::{BannerStyle, UpdateCheck};
 use std::sync::{atomic::Ordering, Arc};
 
 pub const WIDTH: f32 = 1180.;
@@ -154,6 +155,8 @@ pub struct EditorState {
     keyboard_notes: u64,
     last_patch: Patch,
     loaded_this_frame: bool,
+    /// The "Update available" banner; only the plugin and the standalone app check.
+    update: Option<UpdateCheck>,
 }
 impl Default for EditorState {
     fn default() -> Self {
@@ -181,6 +184,7 @@ impl Default for EditorState {
             keyboard_notes: 0,
             last_patch: Patch::default(),
             loaded_this_frame: false,
+            update: None,
         }
     }
 }
@@ -416,6 +420,11 @@ impl EditorState {
             ..Self::default()
         }
     }
+    /// Shows a banner when a newer BIRD is out (website#110).
+    pub fn with_update_check(mut self) -> Self {
+        self.update = Some(UpdateCheck::new("bird", "BIRD", env!("CARGO_PKG_VERSION")));
+        self
+    }
     fn preset_name(&self) -> &str {
         match self.user.and_then(|i| self.library.entries.get(i)) {
             Some(entry) => &entry.name,
@@ -497,6 +506,17 @@ impl EditorState {
         }
         self.last_patch = *p;
         self.computer_keyboard(ctx, shared);
+        if let Some(update) = &mut self.update {
+            update.show(
+                ctx,
+                BannerStyle {
+                    fill: PANEL,
+                    ink: INK,
+                    accent: BODY_B,
+                    line: LINE,
+                },
+            );
+        }
     }
     fn header(&mut self, ui: &mut Ui, c: &Canvas, p: &mut Patch, s: &Shared) {
         c.bold(20., 17., 31., "BIRD", INK);

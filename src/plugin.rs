@@ -142,7 +142,7 @@ impl Plugin for Bird {
         create_egui_editor(
             self.params.editor.clone(),
             (
-                EditorState::with_library(crate::presets::Library::user()),
+                EditorState::with_library(crate::presets::Library::user()).with_update_check(),
                 Gestures::default(),
             ),
             |_, _| {},

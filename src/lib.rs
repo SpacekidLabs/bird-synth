@@ -11,3 +11,4 @@ mod parameters;
 mod space;
 mod timbre;
 mod tuning;
+mod update_check;

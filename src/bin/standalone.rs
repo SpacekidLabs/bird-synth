@@ -120,7 +120,7 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |_| {
             Ok(Box::new(App {
-                state: EditorState::with_library(Library::user()),
+                state: EditorState::with_library(Library::user()).with_update_check(),
                 shared,
                 _stream: stream,
             }))
