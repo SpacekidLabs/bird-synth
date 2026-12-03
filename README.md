@@ -23,7 +23,13 @@ It installs these two plug-ins and nothing else:
 
 ### What's in the release
 
-This page describes 0.6.0. New since 0.5.0:
+This page describes 0.6.1. New since 0.6.0:
+
+- When a newer version is out, a banner at the bottom of the window says so and links to its release page. It checks spacekidlabs.com at most once a day, never while the audio runs, and shows nothing when you're offline. **Not now** hides it until the next version; **Stop checking** turns it off.
+
+The sound and the parameters are the same as 0.6.0.
+
+New in 0.6.0, since 0.5.0:
 
 - A resizable window: drag the grip in the bottom-right corner. An outline and the new size show while you drag, and the window resizes when you let go. It keeps its shape, from 960 to 2360 pixels wide, and the size is saved with your project
 
