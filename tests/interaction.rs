@@ -21,7 +21,7 @@ fn frame(
         focused: true,
         ..Default::default()
     };
-    let _ = ctx.run(input, |ctx| state.draw(ctx, patch, shared));
+    let _ = ctx.run(input, |ctx| state.draw(ctx, patch, shared, None));
 }
 fn press(x: f32, y: f32, pressed: bool) -> Event {
     Event::PointerButton {
@@ -113,7 +113,7 @@ fn keyboard_press_release_and_focus_loss_update_note_state() {
             focused: false,
             ..Default::default()
         },
-        |ctx| state.draw(ctx, &mut p, &s),
+        |ctx| state.draw(ctx, &mut p, &s, None),
     );
     assert_eq!(s.keys.load(Ordering::Relaxed), 0);
 }

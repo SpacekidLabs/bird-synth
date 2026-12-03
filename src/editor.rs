@@ -8,10 +8,91 @@ use crate::macros::{Macro, MACROS};
 use crate::presets::{Library, SaveError};
 use crate::timbre;
 use nih_plug_egui::egui::*;
+use nih_plug_egui::EguiState;
 use std::sync::{atomic::Ordering, Arc};
 
 pub const WIDTH: f32 = 1180.;
 pub const HEIGHT: f32 = 720.;
+/// The smallest standalone window.
+pub const MIN_WIDTH: f32 = 960.;
+pub const MIN_HEIGHT: f32 = 645.;
+/// The plugin window's width range; its height keeps the 1180:720 shape.
+const MIN_PLUGIN_WIDTH: f32 = 960.;
+const MAX_PLUGIN_WIDTH: f32 = 2360.;
+/// The plugin window size for a wanted width, in the editor's shape and within the limits.
+pub fn window_size_for(width: f32) -> (u32, u32) {
+    let width = width.clamp(MIN_PLUGIN_WIDTH, MAX_PLUGIN_WIDTH);
+    (
+        width.round() as u32,
+        (width * HEIGHT / WIDTH).round() as u32,
+    )
+}
+/// A grip in the plugin window's bottom-right corner. Dragging it shows the new size;
+/// letting go asks the host for it. The window doesn't change while the pointer is down,
+/// because hosts answer a resize at different times and some (Live) keep the bottom edge
+/// rather than the top, so the pointer's place in the view would jump with every step.
+/// Only the horizontal drag counts; the editor's shape gives the height.
+fn resize_corner(ctx: &Context, state: &EguiState) {
+    let size = 18.;
+    let screen = ctx.screen_rect();
+    let corner = Rect::from_min_size(screen.max - vec2(size, size), vec2(size, size));
+    Area::new(Id::new("resize_corner"))
+        .order(Order::Foreground)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let response = ui.interact(corner, Id::new("resize_grip"), Sense::drag());
+            let grab = Id::new("resize_grab");
+            let mut wanted = None;
+            if let Some(pointer) = response.interact_pointer_pos() {
+                // The window starts at 0, 0, and its points are window pixels.
+                if response.drag_started() {
+                    // Where on the grip the drag began, so the size follows the pointer.
+                    let offset = state.size().0 as f32 - pointer.x;
+                    ctx.data_mut(|d| d.insert_temp(grab, offset));
+                }
+                let offset = ctx.data(|d| d.get_temp::<f32>(grab)).unwrap_or_default();
+                wanted = Some(window_size_for(pointer.x + offset));
+            }
+            let painter = ui.painter();
+            if let Some((w, h)) = wanted.filter(|_| response.dragged()) {
+                // The new size, as an outline (it may reach past the window) and in numbers.
+                let outline = Rect::from_min_size(screen.min, vec2(w as f32, h as f32));
+                painter.rect_stroke(
+                    outline.shrink(1.),
+                    6,
+                    Stroke::new(2., INK),
+                    StrokeKind::Inside,
+                );
+                let label = format!("{w} × {h}  ·  {:.0}%", w as f32 / WIDTH * 100.);
+                let at = outline.max.min(screen.max) - vec2(28., 28.);
+                let text = painter.layout_no_wrap(label, FontId::proportional(15.), INK);
+                let back = Rect::from_min_size(at - text.size(), text.size()).expand(6.);
+                painter.rect_filled(back, 4, PANEL);
+                painter.rect_stroke(back, 4, Stroke::new(1., INK), StrokeKind::Inside);
+                painter.galley(back.min + vec2(6., 6.), text, INK);
+            }
+            if response.drag_stopped() {
+                if let Some(wanted) = wanted.filter(|&w| w != state.size()) {
+                    state.set_requested_size(wanted);
+                }
+            }
+            if response.hovered() || response.dragged() {
+                ctx.set_cursor_icon(CursorIcon::ResizeNwSe);
+            }
+            let color = if response.hovered() || response.dragged() {
+                INK
+            } else {
+                MUTED
+            };
+            for i in 1..=3 {
+                let d = i as f32 * 4.;
+                painter.line_segment(
+                    [corner.max - vec2(d + 3., 3.), corner.max - vec2(3., d + 3.)],
+                    Stroke::new(1.5, color),
+                );
+            }
+        });
+}
 const BG: Color32 = Color32::from_rgb(230, 234, 232);
 const PANEL: Color32 = Color32::from_rgb(248, 250, 249);
 const INK: Color32 = Color32::from_rgb(24, 33, 30);
@@ -341,7 +422,14 @@ impl EditorState {
             None => patch_name(self.preset),
         }
     }
-    pub fn draw(&mut self, ctx: &Context, p: &mut Patch, shared: &Shared) {
+    /// `resize` is the plugin window's state; the standalone app leaves it out.
+    pub fn draw(
+        &mut self,
+        ctx: &Context,
+        p: &mut Patch,
+        shared: &Shared,
+        resize: Option<&EguiState>,
+    ) {
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
         self.loaded_this_frame = false;
         if !self.fonts_set {
@@ -367,37 +455,43 @@ impl EditorState {
         visual.override_text_color = Some(INK);
         visual.selection.bg_fill = LINE;
         ctx.set_visuals(visual);
+        let body = |ui: &mut Ui| {
+            let avail = ui.available_size();
+            let scale = (avail.x / WIDTH).min(avail.y / HEIGHT);
+            let c = Canvas {
+                p: ui.painter().clone(),
+                origin: ui.min_rect().min
+                    + vec2(
+                        (avail.x - WIDTH * scale) / 2.,
+                        (avail.y - HEIGHT * scale) / 2.,
+                    ),
+                s: scale,
+            };
+            c.fill(0., 0., WIDTH, HEIGHT, 0., BG);
+            self.header(ui, &c, p, shared);
+            if self.advanced {
+                self.advanced(ui, &c, p, shared);
+            } else {
+                self.front(ui, &c, p, shared);
+            }
+            if self.menu.is_some() {
+                self.dropdown(ui, &c, p);
+            }
+            if self.preset_open {
+                self.preset_menu(ui, &c, p);
+            }
+            if self.help {
+                self.help_panel(ui, &c, shared);
+            }
+        };
         CentralPanel::default()
             .frame(Frame::NONE.fill(BG))
-            .show(ctx, |ui| {
-                let avail = ui.available_size();
-                let scale = (avail.x / WIDTH).min(avail.y / HEIGHT);
-                let c = Canvas {
-                    p: ui.painter().clone(),
-                    origin: ui.min_rect().min
-                        + vec2(
-                            (avail.x - WIDTH * scale) / 2.,
-                            (avail.y - HEIGHT * scale) / 2.,
-                        ),
-                    s: scale,
-                };
-                c.fill(0., 0., WIDTH, HEIGHT, 0., BG);
-                self.header(ui, &c, p, shared);
-                if self.advanced {
-                    self.advanced(ui, &c, p, shared);
-                } else {
-                    self.front(ui, &c, p, shared);
-                }
-                if self.menu.is_some() {
-                    self.dropdown(ui, &c, p);
-                }
-                if self.preset_open {
-                    self.preset_menu(ui, &c, p);
-                }
-                if self.help {
-                    self.help_panel(ui, &c, shared);
-                }
-            });
+            .show(ctx, body);
+        // In a plugin the host owns the window, so a corner asks it for a new size.
+        // The drawing scales to whatever it gets, as in the standalone window.
+        if let Some(state) = resize {
+            resize_corner(ctx, state);
+        }
         if p.values != before.values && !self.loaded_this_frame {
             self.modified = true;
         }
@@ -1348,4 +1442,17 @@ fn lfo_view(c: &Canvas, p: &Patch, rate: Control, shape: Control, x: f32, y: f32
         (x + w * u, y + h / 2. - v * h * 0.46)
     });
     c.path(points.collect(), 1.6, SLATE);
+}
+
+#[cfg(test)]
+mod resize_tests {
+    use super::*;
+
+    #[test]
+    fn the_plugin_window_keeps_its_shape_and_limits() {
+        assert_eq!(window_size_for(1180.), (1180, 720));
+        assert_eq!(window_size_for(1770.), (1770, 1080));
+        assert_eq!(window_size_for(10.), (960, 586));
+        assert_eq!(window_size_for(9000.), (2360, 1440));
+    }
 }

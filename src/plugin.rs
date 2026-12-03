@@ -138,6 +138,7 @@ impl Plugin for Bird {
     fn editor(&mut self, _: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
         let params = self.params.clone();
         let shared = self.shared.clone();
+        let window = self.params.editor.clone();
         create_egui_editor(
             self.params.editor.clone(),
             (
@@ -148,7 +149,7 @@ impl Plugin for Bird {
             move |ctx, setter, (state, gestures)| {
                 let mut patch = params.patch();
                 let before = patch;
-                state.draw(ctx, &mut patch, &shared);
+                state.draw(ctx, &mut patch, &shared, Some(&window));
                 let mut host = HostSetter {
                     setter,
                     params: &params,
