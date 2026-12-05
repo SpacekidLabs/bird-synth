@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Bundle BIRD for macOS into dist/. Does not install plugins.
 
-    scripts/bundle-macos.py              VST3, CLAP and the standalone app for this Mac's CPU,
+    scripts/bundle-macos.py              VST3, CLAP, AU and the standalone app for this Mac's CPU,
                                          from an existing `cargo build --release`
-    scripts/bundle-macos.py --universal  VST3 and CLAP only, built for Apple Silicon and Intel
+    scripts/bundle-macos.py --universal  VST3, CLAP and AU only, built for Apple Silicon and Intel
                                          and joined with lipo (used by scripts/make-pkg.sh)
 """
 import pathlib, plistlib, re, shutil, subprocess, sys
@@ -30,10 +30,11 @@ def build_universal_lib():
 
 if universal:
     lib = build_universal_lib()
-    bundles = [('vst3', lib, 'BNDL'), ('clap', lib, 'BNDL')]
+    bundles = [('vst3', lib, 'BNDL'), ('clap', lib, 'BNDL'), ('component', lib, 'BNDL')]
 else:
     release = root / 'target' / 'release'
     bundles = [('vst3', release / 'libbird.dylib', 'BNDL'), ('clap', release / 'libbird.dylib', 'BNDL'),
+               ('component', release / 'libbird.dylib', 'BNDL'),
                ('app', release / 'bird', 'APPL')]
 
 out.mkdir(exist_ok=True)
@@ -50,6 +51,14 @@ for suffix, binary, package in bundles:
                 CFBundleExecutable=executable, CFBundlePackageType=package, CFBundleShortVersionString=version,
                 CFBundleVersion=version, NSHighResolutionCapable=True, LSMinimumSystemVersion='11.0',
                 NSPrincipalClass='NSApplication')
+    if suffix == 'component':
+        # The AU: the same library exports GetPluginFactoryAUV2 (clap-wrapper, see src/plugin.rs).
+        major, minor, patch = (int(n) for n in version.split('.'))
+        info['AudioComponents'] = [dict(
+            name='SpaceKidLabs: BIRD', description='A semi-modular waveguide instrument',
+            factoryFunction='GetPluginFactoryAUV2', type='aumu', subtype='Bird', manufacturer='SpKL',
+            version=major * 65536 + minor * 256 + patch, sandboxSafe=True)]
+        del info['NSPrincipalClass']
     with (contents / 'Info.plist').open('wb') as f:
         plistlib.dump(info, f)
     # The licences travel with the binary (before signing, so the signature covers them).

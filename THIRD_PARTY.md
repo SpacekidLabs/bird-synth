@@ -2,6 +2,7 @@
 
 - NIH-plug: ISC. Pinned to de421011f41a6d10fc8c7a6084e4f4dee0143683. https://github.com/robbert-vdh/nih-plug
 - nih_plug_egui: ISC, vendored from the same commit with local resize fixes. See `vendor/nih_plug_egui/LICENSE` and `vendor/nih_plug_egui/BIRD-PATCH.md`.
+- The AU (macOS): the clap-wrapper crate 0.3.1 (MIT or Apache-2.0), which compiles free-audio clap-wrapper (MIT), the CLAP headers (MIT), Apple's AudioUnitSDK (Apache-2.0) and ghc::filesystem (MIT). https://github.com/free-audio/clap-wrapper
 - vst3-sys (selected by NIH-plug): GPL-3.0. https://github.com/robbert-vdh/vst3-sys
 - egui / eframe: MIT or Apache-2.0. https://github.com/emilk/egui
 - egui-baseview / baseview: MIT or Apache-2.0. See the pinned dependency sources for their exact license files.

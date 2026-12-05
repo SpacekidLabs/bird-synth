@@ -1,6 +1,6 @@
 # BIRD
 
-A semi-modular waveguide synthesizer plug-in for macOS (VST3 and CLAP). It combines tuned waveguides with morphing modal bodies, continuous and particle excitation, per-voice timbre modulation and MTS-ESP microtonal tuning.
+A semi-modular waveguide synthesizer plug-in for macOS (VST3, CLAP and AU). It combines tuned waveguides with morphing modal bodies, continuous and particle excitation, per-voice timbre modulation and MTS-ESP microtonal tuning.
 
 ![BIRD front page](assets/bird-front.png)
 
@@ -8,18 +8,19 @@ Watch and listen: [BIRD playing Satie's Gnossienne No. 1](https://www.youtube.co
 
 ## Install
 
-You need a Mac with macOS 11 or later (Apple Silicon or Intel) and a DAW that hosts VST3 or CLAP instruments.
+You need a Mac with macOS 11 or later (Apple Silicon or Intel) and a DAW that hosts VST3, CLAP or AU instruments (AU is for Logic Pro and GarageBand).
 
 1. Download `BIRD-<version>-universal.pkg` from [Releases](https://github.com/SpacekidLabs/bird-synth/releases).
 2. Open it. The installer isn't signed with an Apple developer certificate, so macOS blocks it the first time. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. On macOS 14 or earlier you can instead right-click the file and choose **Open**.
 3. Restart your DAW or rescan its plug-ins. BIRD shows up as an instrument, by *SpaceKidLabs*.
 
-It installs these two plug-ins and nothing else:
+It installs these three plug-ins and nothing else:
 
 - `/Library/Audio/Plug-Ins/VST3/BIRD.vst3`
 - `/Library/Audio/Plug-Ins/CLAP/BIRD.clap`
+- `/Library/Audio/Plug-Ins/Components/BIRD.component` (AU)
 
-**To uninstall**, delete those two files and restart your DAW.
+**To uninstall**, delete those three files and restart your DAW.
 
 ### What's in the release
 
@@ -62,7 +63,6 @@ The CLAP is checked by an automated smoke test, but hasn't been tried in a CLAP 
 
 ## Not supported
 
-- Logic Pro and GarageBand: there is no Audio Unit
 - MPE
 - Tempo-synced LFOs (they run freely in Hz)
 - Loading Scala files, and MIDI tuning SysEx (use an [MTS-ESP](#mts-esp-microtonal-tuning) master for tunings)
@@ -121,7 +121,7 @@ own timbre. The fundamental stays put, and without a master it does nothing. Dir
 | Routing | 8 bipolar routes × 9 sources × 15 destinations; timbral motion does not implicitly route into pitch |
 | Output | Low-pass, eight-line reverb with diffusion (Size sets its decay and pre-delay; the top dies first), width, output gain and a limiter that hears 1.5 ms ahead |
 | Performance | 12 voices, repeated notes strike the ringing body, sustain, ±2-semitone pitch bend, mod wheel, channel/polyphonic pressure; a thirteenth note replaces the quietest releasing voice, or else the oldest |
-| Host | VST3 / CLAP, 70 automatable parameters, DAW state persistence |
+| Host | VST3 / CLAP / AU, 70 automatable parameters, DAW state persistence |
 
 These modal families use designed spectra rather than measurements of particular physical objects. The FM and folding stages are creative sound generators, not a claim of fully band-limited nonlinear processing. LFOs are free-running in Hz; there is no tempo sync or MPE. Pitch bend and mod wheel are global. The formant and output filters receive the average active-voice modulation depth.
 
@@ -141,13 +141,13 @@ cargo run --release --bin render_textures
 scripts/make-pkg.sh
 ```
 
-The macOS bundler creates `dist/BIRD.app`, `dist/BIRD.vst3` and `dist/BIRD.clap` with local ad-hoc signatures for the build machine's architecture. `bundle-macos.py --universal` instead builds only the VST3 and CLAP for Apple Silicon and Intel (both Rust targets must be installed: `rustup target add aarch64-apple-darwin x86_64-apple-darwin`), and `scripts/make-pkg.sh` packages those as `dist/pkg/BIRD-<version>-universal.pkg`. Nothing is notarized. Other platforms require their own packaging and host validation. NIH-plug and the resolved dependency graph are pinned in Cargo.lock. Run `python3 scripts/third-party-licenses.py` after changing dependencies and `python3 scripts/generate-params.py` after adding controls; existing parameter IDs must stay stable.
+The macOS bundler creates `dist/BIRD.app`, `dist/BIRD.vst3`, `dist/BIRD.clap` and `dist/BIRD.component` (the AU: the same library, whose AUv2 entry point the clap-wrapper crate adds) with local ad-hoc signatures for the build machine's architecture. `bundle-macos.py --universal` instead builds only the VST3, CLAP and AU for Apple Silicon and Intel (both Rust targets must be installed: `rustup target add aarch64-apple-darwin x86_64-apple-darwin`), and `scripts/make-pkg.sh` packages those as `dist/pkg/BIRD-<version>-universal.pkg`. Nothing is notarized. Other platforms require their own packaging and host validation. NIH-plug and the resolved dependency graph are pinned in Cargo.lock. Run `python3 scripts/third-party-licenses.py` after changing dependencies and `python3 scripts/generate-params.py` after adding controls; existing parameter IDs must stay stable.
 
 `render_textures` writes eight seven-second held-note demonstrations under `dist/demos/`, reports their audio levels, and times a twelve-voice render. This is an offline performance observation, not a real-time deadline guarantee. It keeps equal temperament for reproducible output.
 
 The native CLAP smoke host (`validate-plugin.py`) validates lifecycle, parameter count, stereo audio, event timing and state save/load. VST3 factory export is checked; the build is not certified across all DAWs.
 
-To try a build, copy `dist/BIRD.vst3` into `~/Library/Audio/Plug-Ins/VST3/` or `dist/BIRD.clap` into `~/Library/Audio/Plug-Ins/CLAP/`, then restart the DAW. The bundler itself doesn't install anything.
+To try a build, copy `dist/BIRD.vst3` into `~/Library/Audio/Plug-Ins/VST3/` `dist/BIRD.clap` into `~/Library/Audio/Plug-Ins/CLAP/` or `dist/BIRD.component` into `~/Library/Audio/Plug-Ins/Components/`, then restart the DAW. The bundler itself doesn't install anything.
 
 ### Standalone app
 

@@ -4,6 +4,7 @@
 # It installs only the plug-ins:
 #   /Library/Audio/Plug-Ins/VST3/BIRD.vst3
 #   /Library/Audio/Plug-Ins/CLAP/BIRD.clap
+#   /Library/Audio/Plug-Ins/Components/BIRD.component (AU, for Logic Pro and GarageBand)
 # The standalone BIRD.app is left out on purpose (`cargo run --release --bin bird`
 # or scripts/bundle-macos.py still build it for development).
 #
@@ -31,11 +32,12 @@ if [[ "${1:-}" != "--skip-build" ]]; then
 fi
 
 rm -rf "$OUT_DIR"
-mkdir -p "$STAGE/Library/Audio/Plug-Ins/VST3" "$STAGE/Library/Audio/Plug-Ins/CLAP" "$RES"
+mkdir -p "$STAGE/Library/Audio/Plug-Ins/VST3" "$STAGE/Library/Audio/Plug-Ins/CLAP" "$STAGE/Library/Audio/Plug-Ins/Components" "$RES"
 cp -R "dist/$NAME.vst3" "$STAGE/Library/Audio/Plug-Ins/VST3/"
 cp -R "dist/$NAME.clap" "$STAGE/Library/Audio/Plug-Ins/CLAP/"
+cp -R "dist/$NAME.component" "$STAGE/Library/Audio/Plug-Ins/Components/"
 
-for bundle in "$STAGE/Library/Audio/Plug-Ins/VST3/$NAME.vst3" "$STAGE/Library/Audio/Plug-Ins/CLAP/$NAME.clap"; do
+for bundle in "$STAGE/Library/Audio/Plug-Ins/VST3/$NAME.vst3" "$STAGE/Library/Audio/Plug-Ins/CLAP/$NAME.clap" "$STAGE/Library/Audio/Plug-Ins/Components/$NAME.component"; do
   bin="$bundle/Contents/MacOS/$NAME"
   # Both architectures must be present, or Intel (or Apple Silicon) users get a plug-in that won't load.
   archs="$(lipo -archs "$bin")"
@@ -83,7 +85,7 @@ cat > "$OUT_DIR/distribution.xml" <<EOF
   <choices-outline>
     <line choice="plugins"/>
   </choices-outline>
-  <choice id="plugins" title="$NAME (VST3 + CLAP)">
+  <choice id="plugins" title="$NAME (VST3 + CLAP + AU)">
     <pkg-ref id="$PKG_ID.plugins"/>
   </choice>
   <pkg-ref id="$PKG_ID.plugins" version="$VERSION" onConclusion="none">plugins.pkg</pkg-ref>

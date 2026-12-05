@@ -235,6 +235,9 @@ impl Vst3Plugin for Bird {
 }
 nih_export_vst3!(Bird);
 nih_export_clap!(Bird);
+// The AU: scripts/bundle-macos.py puts this same library in BIRD.component.
+#[cfg(target_os = "macos")]
+clap_wrapper::export_auv2!();
 
 #[cfg(test)]
 mod tests {

@@ -92,6 +92,14 @@ for key in sorted(shipped):
             add(font, (fonts / f).read_text(encoding='utf-8', errors='replace'))
 add('MTS-ESP client SDK', (root / 'vendor/mts-esp/LICENSE').read_text(encoding='utf-8'))
 index.append('  MTS-ESP client SDK: ODDSound licence. https://github.com/ODDSound/MTS-ESP')
+# C++ that the clap-wrapper crate compiles into the AU (macOS)
+wrapper = pathlib.Path(next(p for k, p in packages.items() if k[0] == 'clap-wrapper')['manifest_path']).parent / 'external'
+for label, f, url in (('free-audio clap-wrapper', 'clap-wrapper/LICENSE', 'https://github.com/free-audio/clap-wrapper'),
+                      ('CLAP headers', 'clap/LICENSE', 'https://github.com/free-audio/clap'),
+                      ('Apple AudioUnitSDK', 'AudioUnitSDK/LICENSE.txt', 'https://github.com/apple/AudioUnitSDK'),
+                      ('ghc::filesystem', 'filesystem/LICENSE', 'https://github.com/gulrak/filesystem')):
+    add(label, (wrapper / f).read_text(encoding='utf-8', errors='replace'))
+    index.append(f'  {label} (in the AU, via clap-wrapper). {url}')
 
 rule = '=' * 78
 out = ['Third-party software in the BIRD plug-ins',
