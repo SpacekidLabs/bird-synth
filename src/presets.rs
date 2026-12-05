@@ -74,14 +74,25 @@ pub enum SaveError {
     Failed,
 }
 fn user_folder() -> Option<PathBuf> {
-    let var = |name| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    let var = |name| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
     if cfg!(target_os = "macos") {
         var("HOME").map(|h| h.join("Library/Audio/Presets/SpaceKidLabs/BIRD"))
     } else if cfg!(target_os = "windows") {
         // Windows sets no HOME, so BIRD used to have no folder and every save failed.
         var("APPDATA")
             .map(|a| a.join("Audio").join("Presets"))
-            .or_else(|| var("USERPROFILE").map(|u| u.join("AppData").join("Roaming").join("Audio").join("Presets")))
+            .or_else(|| {
+                var("USERPROFILE").map(|u| {
+                    u.join("AppData")
+                        .join("Roaming")
+                        .join("Audio")
+                        .join("Presets")
+                })
+            })
             .map(|p| p.join("SpaceKidLabs").join("BIRD"))
     } else {
         var("XDG_DATA_HOME")

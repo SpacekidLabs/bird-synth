@@ -7,9 +7,9 @@ use crate::dice::{Dice, SECTION_NAMES};
 use crate::macros::{Macro, MACROS};
 use crate::presets::{Library, SaveError};
 use crate::timbre;
+use crate::update_check::{BannerStyle, UpdateCheck};
 use nih_plug_egui::egui::*;
 use nih_plug_egui::EguiState;
-use crate::update_check::{BannerStyle, UpdateCheck};
 use std::sync::{atomic::Ordering, Arc};
 
 pub const WIDTH: f32 = 1180.;
