@@ -23,7 +23,14 @@ It installs these two plug-ins and nothing else:
 
 ### What's in the release
 
-This page describes 0.6.1. New since 0.6.0:
+This page describes 0.6.2. Fixed since 0.6.1, on Windows:
+
+- Presets save. Windows has no home-folder setting, so the preset folder was missing and every save failed; your presets now go to `%APPDATA%\Audio\Presets\SpaceKidLabs\BIRD`.
+- You can type a preset name. The window now takes the keyboard while you edit a name and gives it back to your DAW when you're done, so the spacebar and the computer keyboard still reach the DAW the rest of the time.
+
+On macOS 0.6.2 works the same as 0.6.1, and the sound and the parameters are unchanged.
+
+New in 0.6.1, since 0.6.0:
 
 - When a newer version is out, a banner at the bottom of the window says so and links to its release page. It checks spacekidlabs.com at most once a day, never while the audio runs, and shows nothing when you're offline. **Not now** hides it until the next version; **Stop checking** turns it off.
 

@@ -226,7 +226,7 @@ dependencies = [
 
 [[package]]
 name = "bird"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "cc",
  "cpal",
@@ -781,7 +781,6 @@ dependencies = [
 [[package]]
 name = "egui-baseview"
 version = "0.5.0"
-source = "git+https://github.com/BillyDM/egui-baseview.git?rev=ec70c3fe6b2f070dcacbc22924431edbe24bd1c0#ec70c3fe6b2f070dcacbc22924431edbe24bd1c0"
 dependencies = [
  "baseview",
  "copypasta",
@@ -792,6 +791,7 @@ dependencies = [
  "open",
  "raw-window-handle 0.5.2",
  "thiserror 2.0.20",
+ "winapi",
 ]
 
 [[package]]
