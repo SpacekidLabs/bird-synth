@@ -24,12 +24,16 @@ It installs these three plug-ins and nothing else:
 
 ### What's in the release
 
-This page describes 0.6.2. Fixed since 0.6.1, on Windows:
+This page describes 0.6.3. New since 0.6.2:
+
+- An AU (Audio Unit) version, so BIRD runs in Logic Pro and GarageBand. The installer puts `BIRD.component` in `/Library/Audio/Plug-Ins/Components` next to the VST3 and CLAP. The sound and the parameters are unchanged.
+
+Fixed in 0.6.2, since 0.6.1, on Windows:
 
 - Presets save. Windows has no home-folder setting, so the preset folder was missing and every save failed; your presets now go to `%APPDATA%\Audio\Presets\SpaceKidLabs\BIRD`.
 - You can type a preset name. The window now takes the keyboard while you edit a name and gives it back to your DAW when you're done, so the spacebar and the computer keyboard still reach the DAW the rest of the time.
 
-On macOS 0.6.2 works the same as 0.6.1, and the sound and the parameters are unchanged.
+On macOS 0.6.2 worked the same as 0.6.1, and the sound and the parameters are unchanged.
 
 New in 0.6.1, since 0.6.0:
 
