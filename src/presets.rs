@@ -73,6 +73,22 @@ pub enum SaveError {
     Exists,
     Failed,
 }
+fn user_folder() -> Option<PathBuf> {
+    let var = |name| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    if cfg!(target_os = "macos") {
+        var("HOME").map(|h| h.join("Library/Audio/Presets/SpaceKidLabs/BIRD"))
+    } else if cfg!(target_os = "windows") {
+        // Windows sets no HOME, so BIRD used to have no folder and every save failed.
+        var("APPDATA")
+            .map(|a| a.join("Audio").join("Presets"))
+            .or_else(|| var("USERPROFILE").map(|u| u.join("AppData").join("Roaming").join("Audio").join("Presets")))
+            .map(|p| p.join("SpaceKidLabs").join("BIRD"))
+    } else {
+        var("XDG_DATA_HOME")
+            .or_else(|| var("HOME").map(|h| h.join(".local/share")))
+            .map(|d| d.join("SpaceKidLabs/BIRD/Presets"))
+    }
+}
 /// The preset files of one folder. `None` is a library without a folder.
 #[derive(Default)]
 pub struct Library {
@@ -80,10 +96,11 @@ pub struct Library {
     pub entries: Vec<Entry>,
 }
 impl Library {
+    /// `~/Library/Audio/Presets/SpaceKidLabs/BIRD` on macOS,
+    /// `%APPDATA%\Audio\Presets\SpaceKidLabs\BIRD` on Windows (where JUCE plugins
+    /// such as FakePiano keep theirs), `~/.local/share/SpaceKidLabs/BIRD/Presets` elsewhere.
     pub fn user() -> Self {
-        let dir = std::env::var_os("HOME")
-            .map(|home| Path::new(&home).join("Library/Audio/Presets/SpaceKidLabs/BIRD"));
-        Self::new(dir)
+        Self::new(user_folder())
     }
     pub fn at(dir: impl Into<PathBuf>) -> Self {
         Self::new(Some(dir.into()))
