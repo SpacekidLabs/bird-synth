@@ -226,7 +226,7 @@ dependencies = [
 
 [[package]]
 name = "bird"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "cc",
  "clap-wrapper",
@@ -409,8 +409,6 @@ source = "git+https://github.com/micahrj/clap-sys.git?rev=25d7f53fdb6363ad63fbd8
 [[package]]
 name = "clap-wrapper"
 version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd1028157e0bb8ddb7b0f95269da629bb1b717e904752316ef7752b85c4bde82"
 dependencies = [
  "cc",
 ]

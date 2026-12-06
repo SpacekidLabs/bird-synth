@@ -1,6 +1,6 @@
 [package]
 name = "bird"
-version = "0.6.3"
+version = "0.6.4"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "BIRD — a semi-modular waveguide instrument"
@@ -58,3 +58,7 @@ nih_plug_egui = { path = "vendor/nih_plug_egui" }
 # while a text field is edited (see vendor/egui-baseview/BIRD-PATCH.md).
 [patch."https://github.com/BillyDM/egui-baseview.git"]
 egui-baseview = { path = "vendor/egui-baseview" }
+
+# The AU said "no" after resizing its window (see vendor/clap-wrapper/PATCH.md).
+[patch.crates-io]
+clap-wrapper = { path = "vendor/clap-wrapper" }
