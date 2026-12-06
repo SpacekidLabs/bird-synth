@@ -40,12 +40,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.96.1
       - uses: Swatinem/rust-cache@v2
 
+      # Without the standalone app (its eframe has no Linux window backend); the plugin is what testers get.
       # Doesn't block the tester archive; a failure's output goes on the run's summary page.
       - name: Test
         continue-on-error: true
         run: |
           set -o pipefail
-          xvfb-run -a cargo test --locked 2>&1 | tee "$RUNNER_TEMP/test.log" || {
+          xvfb-run -a cargo test --locked --no-default-features 2>&1 | tee "$RUNNER_TEMP/test.log" || {
             { echo '### Tests failed on Linux'; echo '```'; grep -E -A12 'panicked|^failures:|FAILED|error\[' "$RUNNER_TEMP/test.log" | head -150; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           }

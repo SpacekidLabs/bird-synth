@@ -219,7 +219,8 @@ impl Guide {
         self.wave = wave * feedback;
         self.inner = if material == 0 {
             let length = self.delay_samples as f32;
-            (length * position.clamp(0.08, 0.92)).clamp(0., length - 3.)
+            // At the highest notes the delay is only 2 samples long, and clamp() panics when max < min.
+            (length * position.clamp(0.08, 0.92)).clamp(0., (length - 3.).max(0.))
         } else {
             0.
         };
