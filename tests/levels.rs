@@ -36,8 +36,9 @@ fn k_weighted(x: &[f32]) -> Vec<f64> {
 /// seconds, as they would be at the patch's gain without the output limiter.
 fn measure(p: &Patch, notes: &[u8]) -> (f32, f32) {
     let mut quiet = *p;
-    quiet.set(Gain, -48.);
-    let lift = p.get(Gain) + 48.;
+    // Just above the bottom of the Output knob: -48 dB itself is silence.
+    quiet.set(Gain, -47.9);
+    let lift = p.get(Gain) + 47.9;
     let mut e = Engine::new(SR);
     for &n in notes {
         e.note_on(n, 0.8, 0);
