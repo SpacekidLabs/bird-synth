@@ -1042,7 +1042,8 @@ impl Engine {
                 .tick(self.filter[0] * send, self.filter[1] * send, p.get(Size));
         let (wet_l, wet_r) = (wet_l * send, wet_r * send);
         let mix = p.get(Space);
-        let gain = 10_f32.powf(p.get(Gain) / 20.) * OUTPUT;
+        // The bottom of the Output knob (-48 dB) is silence.
+        let gain = if p.get(Gain) <= -47.95 { 0. } else { 10_f32.powf(p.get(Gain) / 20.) * OUTPUT };
         self.limiter.tick(
             (self.filter[0] * (1. - mix * 0.5) + wet_l * mix) * gain,
             (self.filter[1] * (1. - mix * 0.5) + wet_r * mix) * gain,

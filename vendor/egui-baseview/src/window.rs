@@ -87,6 +87,12 @@ where
     start_time: Instant,
     egui_input: egui::RawInput,
     pointer_pos_in_points: Option<egui::Pos2>,
+    /// A press sent for a click Live kept for itself (macOS patch); released once the button is up.
+    first_click_down: bool,
+    /// The AppKit click number of the last real press or release (Cubase patch).
+    last_real_click: Option<isize>,
+    /// A real left press reached the view and its release has not (Cubase patch).
+    left_held: bool,
     current_cursor_icon: baseview::MouseCursor,
 
     renderer: Renderer,
@@ -190,6 +196,9 @@ where
             start_time,
             egui_input,
             pointer_pos_in_points: None,
+            first_click_down: false,
+            last_real_click: None,
+            left_held: false,
             current_cursor_icon: baseview::MouseCursor::Default,
 
             renderer,
@@ -287,6 +296,28 @@ where
     }
 }
 
+impl<State, U> EguiWindow<State, U>
+where
+    State: 'static + Send,
+    U: FnMut(&egui::Context, &mut Queue, &mut State),
+    U: 'static + Send,
+{
+    /// Local patch (Cubase, 2026-12-13): a press is placed where the mouse is, read from
+    /// AppKit, instead of where the last mouse-move event left it. Cubase does not send the
+    /// view mouse moves, so egui had no pointer position and dropped every press.
+    #[cfg(target_os = "macos")]
+    fn pointer_from_appkit(&mut self, window: &Window) {
+        let Some((x, y)) = crate::macos_first_click::pointer_in_view(window) else {
+            return;
+        };
+        let pos = pos2(x as f32, y as f32);
+        if self.pointer_pos_in_points != Some(pos) {
+            self.pointer_pos_in_points = Some(pos);
+            self.egui_input.events.push(egui::Event::PointerMoved(pos));
+        }
+    }
+}
+
 impl<State, U> WindowHandler for EguiWindow<State, U>
 where
     State: 'static + Send,
@@ -299,6 +330,47 @@ where
         };
 
         self.egui_input.time = Some(self.start_time.elapsed().as_secs_f64());
+        #[cfg(target_os = "macos")]
+        if self.first_click_down {
+            // Live keeps the drag of the click it kept: follow the pointer here instead.
+            if let Some((x, y)) = crate::macos_first_click::pointer_in_view(window) {
+                let pos = pos2(x as f32, y as f32);
+                if self.pointer_pos_in_points != Some(pos) {
+                    self.pointer_pos_in_points = Some(pos);
+                    self.egui_input.events.push(egui::Event::PointerMoved(pos));
+                }
+            }
+        }
+        // Cubase keeps the mouse-up of a click in the plugin window: knobs (drags) worked,
+        // but buttons fire on release and never did. When the left button is up but no
+        // release arrived, send egui the release here.
+        #[cfg(target_os = "macos")]
+        if self.left_held && !crate::macos_first_click::left_down() {
+            self.left_held = false;
+            if let Some((x, y)) = crate::macos_first_click::pointer_in_view(window) {
+                self.pointer_pos_in_points = Some(pos2(x as f32, y as f32));
+            }
+            if let Some(pos) = self.pointer_pos_in_points {
+                self.egui_input.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: self.egui_input.modifiers,
+                });
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if self.first_click_down && !crate::macos_first_click::left_down() {
+            self.first_click_down = false;
+            if let Some(pos) = self.pointer_pos_in_points {
+                self.egui_input.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: self.egui_input.modifiers,
+                });
+            }
+        }
         self.egui_input.screen_rect = Some(calculate_screen_rect(
             self.physical_size,
             self.points_per_pixel,
@@ -413,7 +485,8 @@ where
         }
     }
 
-    fn on_event(&mut self, _window: &mut Window, event: Event) -> EventStatus {
+    fn on_event(&mut self, window: &mut Window, event: Event) -> EventStatus {
+        let _ = &window;
         match &event {
             baseview::Event::Mouse(event) => match event {
                 baseview::MouseEvent::CursorMoved {
@@ -428,6 +501,17 @@ where
                 }
                 baseview::MouseEvent::ButtonPressed { button, modifiers } => {
                     self.update_modifiers(modifiers);
+                    #[cfg(target_os = "macos")]
+                    self.pointer_from_appkit(window);
+                    // A real press: the patched first click (if any) is over.
+                    self.first_click_down = false;
+                    if *button == baseview::MouseButton::Left {
+                        self.left_held = true;
+                    }
+                    #[cfg(target_os = "macos")]
+                    if let Some(n) = crate::macos_first_click::current_click(window) {
+                        self.last_real_click = Some(n);
+                    }
 
                     if let Some(pos) = self.pointer_pos_in_points {
                         if let Some(button) = crate::translate::translate_mouse_button(*button) {
@@ -442,6 +526,17 @@ where
                 }
                 baseview::MouseEvent::ButtonReleased { button, modifiers } => {
                     self.update_modifiers(modifiers);
+                    #[cfg(target_os = "macos")]
+                    self.pointer_from_appkit(window);
+                    // A real release: no made-up release may follow it.
+                    self.first_click_down = false;
+                    if *button == baseview::MouseButton::Left {
+                        self.left_held = false;
+                    }
+                    #[cfg(target_os = "macos")]
+                    if let Some(n) = crate::macos_first_click::current_click(window) {
+                        self.last_real_click = Some(n);
+                    }
 
                     if let Some(pos) = self.pointer_pos_in_points {
                         if let Some(button) = crate::translate::translate_mouse_button(*button) {
@@ -588,6 +683,27 @@ where
                     self.egui_input
                         .events
                         .push(egui::Event::WindowFocused(true));
+                    #[cfg(target_os = "macos")]
+                    let click = crate::macos_first_click::current_click(window);
+                    #[cfg(target_os = "macos")]
+                    if let Some(click) = click.filter(|_| {
+                        crate::macos_first_click::should_fake_press(
+                            click,
+                            self.first_click_down,
+                            self.last_real_click,
+                        )
+                    }) {
+                        if let Some(pos) = self.pointer_pos_in_points {
+                            self.last_real_click = Some(click);
+                            self.first_click_down = true;
+                            self.egui_input.events.push(egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed: true,
+                                modifiers: self.egui_input.modifiers,
+                            });
+                        }
+                    }
                     self.egui_input
                         .viewports
                         .get_mut(&self.viewport_id)
