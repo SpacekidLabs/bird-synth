@@ -11,6 +11,8 @@
 - hound: Apache-2.0. https://github.com/ruuda/hound
 - MTS-ESP client SDK: permissive ODDSound license, vendored at commit f214739b8832e7f297cb9970d0c0efbf783f1462. https://github.com/ODDSound/MTS-ESP. Original sources and license are in `vendor/mts-esp/`; the optional shared libMTS runtime is installed separately.
 
+- Space Mono 400 (latin subset), by Colophon Foundry: `assets/fonts/space-mono-latin-400-normal.ttf`, built into the editor for the SpaceKidLabs logo. SIL Open Font License 1.1 (https://openfontlicense.org/open-font-license-official-text/).
+
 The interface uses egui's bundled fonts:
 
 - Ubuntu Light: Ubuntu Font Licence 1.0

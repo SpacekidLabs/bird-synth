@@ -221,31 +221,31 @@ fn presets_are_saved_replaced_loaded_and_deleted_from_the_menu() {
         }
     };
     click(300., 38., &mut p); // Open the menu
-    click(560., 529., &mut p); // Save sound…
-    click(780., 529., &mut p); // Save
+    click(660., 529., &mut p); // Save sound…
+    click(880., 529., &mut p); // Save
     assert_eq!(Library::at(&dir).entries.len(), 1);
     assert_eq!(Library::at(&dir).entries[0].name, "My sound");
     // Saving again under the same name asks first.
     p.set(Control::Brightness, 0.83);
-    click(560., 529., &mut p);
-    click(780., 529., &mut p);
+    click(660., 529., &mut p);
+    click(880., 529., &mut p);
     assert_eq!(
         Library::at(&dir).entries[0].patch.get(Control::Brightness),
         0.21
     );
-    click(780., 529., &mut p); // Replace
+    click(880., 529., &mut p); // Replace
     assert_eq!(
         Library::at(&dir).entries[0].patch.get(Control::Brightness),
         0.83
     );
     // Another instance, as in another project, loads it.
     p = Patch::default();
-    click(580., 124., &mut p);
+    click(680., 124., &mut p);
     assert_eq!(p.get(Control::Brightness), 0.83);
     click(300., 38., &mut p);
-    click(878., 124., &mut p); // Delete asks first
+    click(978., 124., &mut p); // Delete asks first
     assert_eq!(Library::at(&dir).entries.len(), 1);
-    click(780., 124., &mut p);
+    click(880., 124., &mut p);
     assert_eq!(Library::at(&dir).entries.len(), 0);
     assert_eq!(p.get(Control::Brightness), 0.83);
     std::fs::remove_dir_all(&dir).unwrap();
@@ -260,12 +260,12 @@ fn every_group_of_factory_sounds_loads_from_the_menu() {
     let mut time = 0.;
     // Rows of the textures, of what is struck and plucked, and of the microtonal.
     for (x, y, index) in [
-        (130., 122., 0),
-        (130., 378., 8),
-        (330., 122., 9),
-        (330., 378., 17),
-        (330., 444., 18),
-        (330., 508., 20),
+        (230., 122., 0),
+        (230., 378., 8),
+        (430., 122., 9),
+        (430., 378., 17),
+        (430., 444., 18),
+        (430., 508., 20),
     ] {
         for (x, y) in [(300., 38.), (x, y)] {
             for events in [
@@ -302,19 +302,19 @@ fn dice_respects_locks_and_back_restores_the_sound() {
         }
     };
     click(1100., 38., &mut p); // Advanced
-    click(790., 547., &mut p); // Lock the exciter
+    click(284., 96., &mut p); // Lock the exciter (its title bar)
     let before = p;
-    click(600., 38., &mut p);
+    click(752., 38., &mut p); // Dice
     assert_ne!(p.values, before.values);
     assert_eq!(p.get(Control::Brightness), before.get(Control::Brightness));
     assert_ne!(p.get(Control::Scan), before.get(Control::Scan));
     let first = p;
-    click(600., 38., &mut p);
+    click(752., 38., &mut p);
     p.set(Control::Gain, -20.);
-    click(670., 38., &mut p);
+    click(800., 38., &mut p); // Back
     assert_eq!(p.get(Control::Gain), -20.);
     assert_eq!(p.get(Control::Scan), first.get(Control::Scan));
-    click(670., 38., &mut p);
+    click(800., 38., &mut p);
     assert_eq!(p.get(Control::Scan), before.get(Control::Scan));
 }
 
@@ -362,7 +362,12 @@ fn every_control_is_on_the_advanced_page() {
             .split('_')
             .map(|w| w[..1].to_uppercase() + &w[1..])
             .collect();
-        assert!(page.contains(&format!("({name}, ")), "{name}");
+        // In a row, `(Name, "Label")`, or passed to a list or an array: `Name,`.
+        let shown = page.contains(&format!("({name}, "))
+            || page.contains(&format!(" {name},"))
+            || page.contains(&format!("[{name},"))
+            || page.contains(&format!(" {name}]"));
+        assert!(shown, "{name}");
     }
     assert!(page.contains("ROUTES.into_iter()"));
 }

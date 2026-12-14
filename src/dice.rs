@@ -1,7 +1,9 @@
 //! Musical random patches, with lockable sections.
 use crate::controls::{Control, Control::*, Patch, DESTS, ROUTES, SOURCES};
 
-pub const SECTION_NAMES: [&str; 4] = ["EXCITER", "BODIES", "MOTION", "OUTPUT"];
+/// The sections a lock keeps, as the Advanced page groups them: the Exciter panel, the two bodies
+/// with Coupling, the LFOs with the mod routes, and the Output panel.
+pub const SECTION_NAMES: [&str; 4] = ["EXCITER", "BODIES", "MODULATION", "OUTPUT"];
 const EXCITER: [Control; 11] = [
     Exciter,
     Brightness,
@@ -15,7 +17,7 @@ const EXCITER: [Control; 11] = [
     FmIndex,
     Fold,
 ];
-const BODIES: [Control; 17] = [
+const BODIES: [Control; 20] = [
     MaterialA,
     MaterialB,
     TuneA,
@@ -33,19 +35,22 @@ const BODIES: [Control; 17] = [
     Structure,
     Scan,
     Topology,
-];
-const MOTION: [Control; 9] = [
-    Attack,
-    Release,
-    LfoRate,
-    LfoShape,
-    Lfo2Rate,
-    Lfo2Shape,
+    Ring,
     Motion,
     MotionRate,
-    TimbreDecay,
 ];
-const OUTPUT: [Control; 7] = [Cutoff, Space, Size, Width, Ring, Formant, FormantMix];
+const MODULATION: [Control; 4] = [LfoRate, LfoShape, Lfo2Rate, Lfo2Shape];
+const OUTPUT: [Control; 9] = [
+    Attack,
+    Release,
+    TimbreDecay,
+    Cutoff,
+    Space,
+    Size,
+    Width,
+    Formant,
+    FormantMix,
+];
 const FM_RATIOS: [f32; 8] = [0.5, 1., 1.5, 2., 3., 4., 5., 7.];
 /// Body B against A, in semitones.
 const INTERVALS: [f32; 8] = [0., 0., 0., 12., 7., -12., 5., 19.];
@@ -57,7 +62,7 @@ pub fn section(index: usize) -> Vec<Control> {
     match index {
         0 => EXCITER.to_vec(),
         1 => BODIES.to_vec(),
-        2 => MOTION.into_iter().chain(ROUTES.concat()).collect(),
+        2 => MODULATION.into_iter().chain(ROUTES.concat()).collect(),
         _ => OUTPUT.to_vec(),
     }
 }
@@ -98,15 +103,14 @@ impl Dice {
     }
     pub fn roll(&mut self, patch: &Patch, locked: [bool; 4]) -> Patch {
         let mut p = *patch;
-        // Every section is rolled, so a lock doesn't change what the others get.
+        // Everything is rolled, so a lock doesn't change what the others get; then each
+        // unlocked section takes its rolled values.
+        let mut rolled = *patch;
+        self.exciter(&mut rolled);
+        self.bodies(&mut rolled);
+        self.motion(&mut rolled);
+        self.output(&mut rolled);
         for s in 0..SECTION_NAMES.len() {
-            let mut rolled = *patch;
-            match s {
-                0 => self.exciter(&mut rolled),
-                1 => self.bodies(&mut rolled),
-                2 => self.motion(&mut rolled),
-                _ => self.output(&mut rolled),
-            }
             if !locked[s] {
                 for c in section(s) {
                     p.set(c, rolled.get(c));

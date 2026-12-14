@@ -3,13 +3,14 @@ use crate::controls::{
     self, Control, Patch, Shared, MODEL_NAMES, PRESET_GROUPS, PRESET_NAMES, ROUTES, SHAPE_NAMES,
     SPECS,
 };
-use crate::dice::{Dice, SECTION_NAMES};
+use crate::dice::Dice;
 use crate::macros::{Macro, MACROS};
 use crate::presets::{Library, SaveError};
 use crate::timbre;
 use crate::update_check::{BannerStyle, UpdateCheck};
 use nih_plug_egui::egui::*;
 use nih_plug_egui::EguiState;
+use std::f32::consts::{PI, TAU};
 use std::sync::{atomic::Ordering, Arc};
 
 pub const WIDTH: f32 = 1180.;
@@ -124,7 +125,51 @@ fn fonts() -> FontDefinitions {
                 .insert(0, name.into());
         }
     }
+    // Space Mono, only for the SpaceKidLabs logo.
+    fonts.font_data.insert(
+        "mono".into(),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../assets/fonts/space-mono-latin-400-normal.ttf"
+        ))),
+    );
     fonts
+        .families
+        .insert(FontFamily::Name("mono".into()), vec!["mono".into()]);
+    fonts
+}
+
+/// The SpaceKidLabs logo: the Lissajous mark, SPACEKID over a spaced-out LABS. `(x, y)` is the
+/// mark's left edge at its centre height; `s` scales logo units (the mark is 48 high). Returns its
+/// right edge.
+fn spacekidlabs(c: &Canvas, x: f32, y: f32, s: f32, ink: Color32) -> f32 {
+    let at = c.pt(x, y);
+    let k = s * c.s;
+    let p = |px: f32, py: f32| pos2(at.x + (px - 16.) * k, at.y + (py - 40.) * k);
+    let mark: Vec<Pos2> = (0..=240)
+        .map(|i| {
+            let t = std::f32::consts::TAU * i as f32 / 240.;
+            p(40. + 24. * (3. * t).cos(), 40. + 24. * (2. * t).sin())
+        })
+        .collect();
+    c.p.add(Shape::line(mark, Stroke::new(1.25 * c.s, ink)));
+    // The first frame runs before the fonts are set.
+    let mono = FontFamily::Name("mono".into());
+    if !c.p.ctx().fonts(|f| f.families().contains(&mono)) {
+        return x + 257. * s;
+    }
+    let mut right = at.x;
+    // (text, size, pitch per letter, baseline), in logo units; Space Mono's advance is 0.612 em.
+    for (word, size, track, base) in [("SPACEKID", 32., 0.1, 41.92), ("LABS", 16., 1.15, 61.12)] {
+        let pitch = size * (0.612 + track);
+        for (i, ch) in word.chars().enumerate() {
+            let g = c.p.layout_no_wrap(ch.to_string(), FontId::new(size * k, mono.clone()), ink);
+            let baseline = g.rows.first().and_then(|r| r.glyphs.first()).map_or(0., |gl| gl.pos.y);
+            let pos = p(91.2 + pitch * i as f32, base) - vec2(0., baseline);
+            right = right.max(pos.x + g.size().x);
+            c.p.galley(pos, g, ink);
+        }
+    }
+    x + (right - at.x) / c.s
 }
 
 pub struct EditorState {
@@ -298,6 +343,61 @@ impl Canvas {
     ) -> Response {
         ui.interact(self.rect(x, y, w, h), Id::new(id), sense)
     }
+    /// A die showing five: the Dice button.
+    fn die(&self, cx: f32, cy: f32, size: f32, col: Color32) {
+        let h = size / 2.;
+        self.p.rect_stroke(
+            self.rect(cx - h, cy - h, size, size),
+            4. * self.s,
+            Stroke::new(1.6 * self.s, col),
+            StrokeKind::Inside,
+        );
+        let d = size * 0.26;
+        for (dx, dy) in [(-d, -d), (d, -d), (0., 0.), (-d, d), (d, d)] {
+            self.p.circle_filled(self.pt(cx + dx, cy + dy), size * 0.085 * self.s, col);
+        }
+    }
+    /// A floppy disk: the Save button.
+    fn floppy(&self, cx: f32, cy: f32, size: f32, col: Color32) {
+        let h = size / 2.;
+        let w = 1.6;
+        self.path(
+            vec![
+                (cx - h, cy - h),
+                (cx + h * 0.45, cy - h),
+                (cx + h, cy - h * 0.45),
+                (cx + h, cy + h),
+                (cx - h, cy + h),
+                (cx - h, cy - h),
+            ],
+            w,
+            col,
+        );
+        self.fill(cx - h * 0.5, cy - h, h * 0.9, h * 0.6, 0., col);
+        self.p.rect_stroke(
+            self.rect(cx - h * 0.6, cy + h * 0.15, h * 1.2, h * 0.85),
+            0.,
+            Stroke::new(w * self.s, col),
+            StrokeKind::Inside,
+        );
+    }
+    /// A curved arrow back: undo the last roll.
+    fn undo(&self, cx: f32, cy: f32, size: f32, col: Color32) {
+        let r = size * 0.4;
+        let arc: Vec<(f32, f32)> = (0..=20)
+            .map(|i| {
+                let a = std::f32::consts::PI * (1.1 - 1.3 * i as f32 / 20.);
+                (cx + r * a.cos(), cy + 2. - r * a.sin())
+            })
+            .collect();
+        let start = arc[0];
+        self.path(arc, 1.8, col);
+        self.path(
+            vec![(start.0 - 4., start.1 - 5.), start, (start.0 + 5., start.1 - 3.)],
+            1.8,
+            col,
+        );
+    }
     /// An outlined button; a filled one is on.
     fn key(
         &self,
@@ -411,8 +511,6 @@ fn patch_name(i: usize) -> &'static str {
     PRESET_NAMES[i].split("/  ").last().unwrap_or_default()
 }
 type Row = (Control, &'static str);
-/// Title, colour, column, top, height and rows.
-type Section = (&'static str, Color32, usize, f32, f32, &'static [Row]);
 impl EditorState {
     pub fn with_library(library: Library) -> Self {
         Self {
@@ -519,72 +617,121 @@ impl EditorState {
         }
     }
     fn header(&mut self, ui: &mut Ui, c: &Canvas, p: &mut Patch, s: &Shared) {
+        // BIRD, a hairline, the SpaceKidLabs logo.
         c.bold(20., 17., 31., "BIRD", INK);
-        if c.key(ui, "previous", 104., 16., 44., 44., "‹", false) {
+        c.fill(88., 24., 1., 28., 0., INK.gamma_multiply(0.45));
+        spacekidlabs(c, 99., 38., 0.34, INK);
+        // The preset screen: ‹ group · number / name ›, Save, Dice, Back, the level.
+        let (x, y, w, h) = (204., 10., 786., 56.);
+        c.fill(x, y, w, h, 6., INK);
+        let prev = c
+            .hit(ui, "previous", x, y, 40., h, Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        if prev.clicked() {
             self.step_preset(-1, p);
         }
+        c.center(x + 22., y + h / 2., 18., "‹", if prev.hovered() { PANEL } else { ON_INK });
         let name = format!(
             "{}{}",
             self.preset_name(),
             if self.modified { ", edited" } else { "" }
         );
-        if c.key(
-            ui,
-            "preset_open",
-            156.,
-            16.,
-            280.,
-            44.,
-            "",
-            self.preset_open,
-        ) {
+        let above = match self.user {
+            Some(_) => "YOUR PRESETS".to_string(),
+            None => {
+                let group = PRESET_GROUPS
+                    .iter()
+                    .rev()
+                    .find(|g| g.1 <= self.preset)
+                    .map_or("", |g| g.0);
+                format!("{} · {} / {}", group.to_uppercase(), self.preset + 1, PRESET_NAMES.len())
+            }
+        };
+        let name_w = c
+            .p
+            .layout_no_wrap(name.clone(), FontId::monospace(20. * c.s), PANEL)
+            .size()
+            .x
+            / c.s;
+        let name_w = name_w.clamp(150., 380.);
+        let open = c
+            .hit(ui, "preset_open", x + 40., y, name_w + 12., h, Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        if open.clicked() {
             self.preset_open = !self.preset_open;
             self.menu = None;
             self.open_presets();
         }
-        let col = if self.preset_open { PANEL } else { INK };
-        c.bold(170., 27., 17., name, col);
-        if c.key(ui, "next", 444., 16., 44., 44., "›", false) {
+        let ink = if open.hovered() || self.preset_open { PANEL } else { ON_INK };
+        c.write(
+            x + 46.,
+            y + 17.,
+            Align2::LEFT_CENTER,
+            FontId::proportional(12. * c.s),
+            above,
+            ink,
+        );
+        c.bold(x + 46., y + 24., 20., &name, PANEL);
+        let nx = x + 46. + name_w + 12.;
+        let next = c
+            .hit(ui, "next", nx - 14., y, 28., h, Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        if next.clicked() {
             self.step_preset(1, p);
         }
-        if c.key(ui, "save", 500., 16., 64., 44., "Save", false) {
+        c.center(nx, y + h / 2., 18., "›", if next.hovered() { PANEL } else { ON_INK });
+        if c
+            .button(ui, "save", x + 480., y + 12., 40., 32., "")
+        {
             self.preset_open = true;
             self.menu = None;
             self.open_presets();
             self.start_naming(ui);
         }
-        self.dice_buttons(ui, c, p);
+        c.hit(ui, "save_hint", x + 480., y + 12., 40., 32., Sense::hover())
+            .on_hover_text("Save this sound as a preset");
+        c.floppy(x + 500., y + 28., 18., PANEL);
+        self.dice_buttons(ui, c, p, x + 528., y + 12.);
         for (row, peak) in [&s.peak_l, &s.peak_r].into_iter().enumerate() {
             let level = f32::from_bits(peak.load(Ordering::Relaxed));
             let part = ((20. * level.max(0.00001).log10() + 60.) / 60.).clamp(0., 1.);
-            let y = 28. + row as f32 * 12.;
-            c.fill(724., y, 250., 8., 0., LINE);
-            c.fill(724., y, 250. * part, 8., 0., INK);
+            let (mx, my, mw) = (x + 624., y + 19. + row as f32 * 12., 146.);
+            c.fill(mx, my, mw, 6., 0., HOVER);
+            c.fill(mx, my, mw * part, 6., 0., PANEL);
             // The limiter works above -3 dBFS.
             if part > 0.95 {
-                c.fill(961.5, y, 250. * part - 237.5, 8., 0., BODY_A);
+                c.fill(mx + mw * 0.95, my, mw * (part - 0.95), 6., 0., BODY_A);
             }
         }
         if s.mts_connected.load(Ordering::Relaxed) > 0 {
-            c.right(974., 49., 11., "MTS-ESP connected", BODY_B);
+            c.right(x + w - 16., y + 38., 11., "MTS-ESP", ON_INK);
         }
-        if c.key(ui, "help", 990., 16., 44., 44., "?", self.help) {
-            self.help = !self.help;
-        }
-        let label = if self.advanced {
-            "Front page"
-        } else {
-            "Advanced"
-        };
-        if c.key(ui, "page", 1042., 16., 118., 44., label, !self.advanced) {
-            self.advanced = !self.advanced;
-            self.preset_open = false;
-            self.menu = None;
+        // Front | Advanced: one box, the open page an ink pill.
+        let (px, pw) = (1000., 80.);
+        c.fill(px, y, 2. * pw, h, 6., PANEL);
+        c.border(px, y, 2. * pw, h, 6., INK);
+        for (i, label) in ["Front", "Advanced"].into_iter().enumerate() {
+            let on = self.advanced == (i == 1);
+            let bx = px + i as f32 * pw;
+            let r = c
+                .hit(ui, ("page", i), bx, y, pw, h, Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand);
+            if r.clicked() && !on {
+                self.advanced = i == 1;
+                self.preset_open = false;
+                self.menu = None;
+            }
+            if on {
+                c.fill(bx + 5., y + 5., pw - 10., h - 10., 4., INK);
+            } else if r.hovered() {
+                c.fill(bx + 5., y + 5., pw - 10., h - 10., 4., LINE);
+            }
+            c.center(bx + pw / 2., y + h / 2., 15., label, if on { PANEL } else { INK });
         }
     }
-    fn dice_buttons(&mut self, ui: &mut Ui, c: &Canvas, p: &mut Patch) {
+    fn dice_buttons(&mut self, ui: &mut Ui, c: &Canvas, p: &mut Patch, x: f32, y: f32) {
         let hint = "Random sound. Sections locked on the Advanced page and the level stay.";
-        if c.key(ui, "dice", 572., 16., 60., 44., "Dice", false) {
+        if c.button(ui, "dice", x, y, 40., 32., "") {
             let dice = self.dice.get_or_insert_with(|| {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
                 Dice::new(now.map_or(1, |t| t.as_nanos() as u64))
@@ -595,13 +742,19 @@ impl EditorState {
             self.history.push(*p);
             *p = dice.roll(p, self.locked);
         }
-        c.hit(ui, "dice_hint", 572., 16., 60., 44., Sense::hover())
+        c.hit(ui, "dice_hint", x, y, 40., 32., Sense::hover())
             .on_hover_text(hint);
-        if !self.history.is_empty() && c.key(ui, "dice_back", 640., 16., 60., 44., "Back", false) {
-            if let Some(mut previous) = self.history.pop() {
-                previous.set(Control::Gain, p.get(Control::Gain));
-                *p = previous;
+        c.die(x + 20., y + 16., 20., PANEL);
+        if !self.history.is_empty() {
+            if c.button(ui, "dice_back", x + 48., y, 40., 32., "") {
+                if let Some(mut previous) = self.history.pop() {
+                    previous.set(Control::Gain, p.get(Control::Gain));
+                    *p = previous;
+                }
             }
+            c.hit(ui, "dice_back_hint", x + 48., y, 40., 32., Sense::hover())
+                .on_hover_text("Back to the sound before the last roll");
+            c.undo(x + 68., y + 16., 20., PANEL);
         }
     }
     fn load_preset(&mut self, i: usize, p: &mut Patch) {
@@ -694,7 +847,7 @@ impl EditorState {
     }
     fn preset_menu(&mut self, ui: &mut Ui, c: &Canvas, p: &mut Patch) {
         // The lists below are laid out from (24, 157).
-        let origin = c.origin + vec2(80., -89.) * c.s;
+        let origin = c.origin + vec2(180., -89.) * c.s;
         Area::new(Id::new("presets"))
             .order(Order::Foreground)
             .fixed_pos(origin + vec2(24., 157.) * c.s)
@@ -1119,187 +1272,224 @@ impl EditorState {
         }
     }
     /// How hard the exciter drives the body over time.
+    /// The excitation signal: its waveform for the chosen exciter, under its envelope.
     fn exciter_view(&self, c: &Canvas, p: &Patch, x: f32, y: f32, w: f32, h: f32) {
         use Control::*;
         let kind = p.get(Exciter).round() as usize;
-        // Bow, blow and reed are always held; the others burst, then hold at the energy.
-        let held = matches!(kind, 1 | 2 | 7);
-        let rise = (0.02 + p.get(Attack) * 0.4).min(0.5);
-        let fall = 0.03 + p.get(Position) * 0.12;
-        let grains = matches!(kind, 5 | 6);
+        let mid = y + h / 2.;
+        c.line((x, mid), (x + w, mid), 1., LINE);
+        let cycles = 4. + p.get(Brightness) * 40.;
         let spacing = (60. / p.get(Density)).clamp(2., 24.);
-        let mut t = 0.;
-        while t < w {
-            let u = t / w;
-            let sustain = 1. - (-u / rise * 3.).exp();
-            let level = if held {
-                sustain
-            } else {
-                ((-u / fall).exp() + p.get(Energy) * sustain).min(1.)
-            } * p.get(Force);
-            let half = (level * h * 0.46).max(0.8);
-            let middle = y + h / 2.;
-            c.line((x + t, middle - half), (x + t, middle + half), 1.6, SLATE);
-            t += if grains { spacing } else { 3. };
-        }
+        let points: Vec<(f32, f32)> = (0..=(w * 2.) as i32)
+            .map(|i| {
+                let u = i as f32 / (w * 2.);
+                let ph = u * cycles;
+                let raw = match kind {
+                    0 => 1. - 4. * (ph.fract() - 0.5).abs() + noise(i as u32) * 0.15, // pluck
+                    1 => 2. * ph.fract() - 1.,                                         // bow
+                    2 => noise(i as u32) * 0.8 + (ph * TAU).sin() * 0.2,              // blow
+                    4 => (ph * TAU + 2.5 * (ph * TAU * p.get(FmRatio).max(0.5)).sin()).sin(),
+                    5 => (ph * TAU * 3.).sin() * ((u * w / spacing).fract() * PI).sin(), // grains
+                    6 => {
+                        // dust
+                        if noise(i as u32) > 0.94 {
+                            noise(i as u32 + 7)
+                        } else {
+                            0.
+                        }
+                    }
+                    7 => {
+                        // reed
+                        if ph.fract() < 0.5 {
+                            0.8
+                        } else {
+                            -0.8
+                        }
+                    }
+                    _ => noise(i as u32), // hit
+                };
+                (x + u * w, mid - raw * exciter_level(p, u) * h * 0.46)
+            })
+            .collect();
+        c.path(points, 1.3, SLATE);
     }
+    /// The Advanced page: the signal path in columns (as on the Front page), Coupling under the
+    /// two bodies, then the LFOs and mod routes. Each title bar's lock keeps its section on a roll.
     fn advanced(&mut self, ui: &mut Ui, c: &Canvas, p: &mut Patch, s: &Shared) {
         use Control::*;
-        let panels: [Section; 7] = [
-            (
-                "Exciter",
-                SLATE,
-                0,
-                76.,
-                438.,
-                &[
-                    (Exciter, ""),
-                    (Force, "Force"),
-                    (Brightness, "Brightness"),
-                    (Position, "Strike point"),
-                    (Texture, "Texture"),
-                    (ExciterMorph, "Morph"),
-                    (Energy, "Energy"),
-                    (Density, "Density"),
-                    (FmRatio, "FM ratio"),
-                    (FmIndex, "FM index"),
-                    (Fold, "Wavefolder"),
-                ],
-            ),
-            (
-                "Body A",
-                BODY_A,
-                1,
-                76.,
-                258.,
-                &[
-                    (MaterialA, ""),
-                    (MorphA, "Morph to the next body"),
-                    (TuneA, "Tune"),
-                    (DecayA, "Decay"),
-                    (DampingA, "Damping"),
-                    (DispersionA, "Dispersion"),
-                ],
-            ),
-            (
-                "Body B",
-                BODY_B,
-                2,
-                76.,
-                258.,
-                &[
-                    (MaterialB, ""),
-                    (MorphB, "Morph to the next body"),
-                    (TuneB, "Tune"),
-                    (DecayB, "Decay"),
-                    (DampingB, "Damping"),
-                    (DispersionB, "Dispersion"),
-                ],
-            ),
-            (
-                "LFO 1",
-                SLATE,
-                1,
-                346.,
-                168.,
-                &[(LfoShape, ""), (LfoRate, "Rate")],
-            ),
-            (
-                "LFO 2",
-                SLATE,
-                2,
-                346.,
-                168.,
-                &[(Lfo2Shape, ""), (Lfo2Rate, "Rate")],
-            ),
-            (
-                "Both bodies",
-                SLATE,
-                3,
-                76.,
-                438.,
-                &[
-                    (Topology, ""),
-                    (Coupling, "Coupling"),
-                    (Balance, "Share of B"),
-                    (Structure, "Structure"),
-                    (Scan, "Spectral scan"),
-                    (Ring, "Ring modulation"),
-                    (ScaleSnap, "Snap to MTS-ESP scale"),
-                    (Motion, "Motion"),
-                    (MotionRate, "Motion rate"),
-                ],
-            ),
-            (
-                "Envelope and output",
-                SLATE,
-                4,
-                76.,
-                438.,
-                &[
-                    (Attack, "Attack"),
-                    (Release, "Release"),
-                    (TimbreDecay, "Timbre decay"),
-                    (Cutoff, "Filter"),
-                    (Formant, "Vowel"),
-                    (FormantMix, "Vowel amount"),
-                    (Space, "Space"),
-                    (Size, "Space size"),
-                    (Width, "Width"),
-                    (Gain, "Level"),
-                ],
-            ),
+        let exciter: &[Row] = &[
+            (Force, "Force"),
+            (Brightness, "Brightness"),
+            (Position, "Strike point"),
+            (Texture, "Texture"),
+            (ExciterMorph, "Morph"),
+            (Energy, "Energy"),
+            (Density, "Density"),
+            (FmRatio, "FM ratio"),
+            (FmIndex, "FM index"),
+            (Fold, "Wavefolder"),
         ];
-        for (title, color, column, y, h, rows) in panels {
-            let (x, w) = (20. + column as f32 * 230.4, 218.4);
-            c.panel(x, y, w, h, 32., title, color);
-            for (n, row) in rows.iter().enumerate() {
-                let yy = y + 41. + n as f32 * 36.;
-                if row.1.is_empty() {
-                    self.choice(ui, c, p, row.0, x + 12., yy - 2., w - 24., 30.);
-                } else {
-                    self.bar(ui, c, p, *row, x + 12., yy, w - 24., 13.5, color);
+        let body_a: &[Row] = &[
+            (MorphA, "Morph"),
+            (TuneA, "Tune"),
+            (DecayA, "Decay"),
+            (DampingA, "Damping"),
+            (DispersionA, "Dispersion"),
+        ];
+        let body_b: &[Row] = &[
+            (MorphB, "Morph"),
+            (TuneB, "Tune"),
+            (DecayB, "Decay"),
+            (DampingB, "Damping"),
+            (DispersionB, "Dispersion"),
+        ];
+        let coupling: &[Row] = &[
+            (Coupling, "Coupling"),
+            (Balance, "Share of B"),
+            (Structure, "Structure"),
+            (Scan, "Scan"),
+            (Ring, "Ring mod"),
+            (ScaleSnap, "MTS snap"),
+            (Motion, "Motion"),
+            (MotionRate, "Speed"),
+        ];
+        let output: &[Row] = &[
+            (Attack, "Attack"),
+            (Release, "Release"),
+            (TimbreDecay, "Timbre decay"),
+            (Cutoff, "Filter"),
+            (Formant, "Vowel"),
+            (FormantMix, "Vowel amount"),
+            (Space, "Space"),
+            (Size, "Space size"),
+            (Width, "Width"),
+            (Gain, "Level"),
+        ];
+        let (top, bottom, w) = (76., 470., 285.);
+        for i in 0..4 {
+            let x = 20. + i as f32 * w;
+            let (title, color, section, rows) = [
+                ("Exciter", SLATE, 0, exciter),
+                ("Body A", BODY_A, 1, body_a),
+                ("Body B", BODY_B, 1, body_b),
+                ("Output", SLATE, 3, output),
+            ][i];
+            let h = if i == 1 || i == 2 { 262. } else { bottom - top };
+            self.locked_panel(ui, c, x, top, w + 1., h, title, color, section);
+            let (ix, iw) = (x + 14., w - 28.);
+            let picture = match i {
+                0 => {
+                    self.choice(ui, c, p, Exciter, ix, top + 50., iw, 32.);
+                    self.exciter_view(c, p, ix, top + 90., iw, 76.);
+                    top + 90. + 76.
                 }
-            }
+                3 => {
+                    scope(c, s, ix, top + 50., iw, 110.);
+                    top + 50. + 110.
+                }
+                _ => {
+                    let model = [MaterialA, MaterialB][i - 1];
+                    self.choice(ui, c, p, model, ix, top + 50., iw, 32.);
+                    body_view(c, p, i - 1, ix, top + 90., iw, 40., color);
+                    top + 90. + 40.
+                }
+            };
+            self.bar_grid(ui, c, p, rows, ix, picture + 12., iw, 2, color);
         }
-        for (x, rate, shape) in [(250.4, LfoRate, LfoShape), (480.8, Lfo2Rate, Lfo2Shape)] {
-            lfo_view(c, p, rate, shape, x + 12., 462., 194.4, 42.);
-        }
-        c.panel(20., 526., 1140., 174., 0., "", SLATE);
-        c.bold(34., 537., 16., "Modulation", INK);
-        c.text(640., 538., 14., "Keep when rolling", MUTED);
-        for (i, name) in SECTION_NAMES.iter().enumerate() {
-            let x = 752. + i as f32 * 80.;
-            if c.key(
-                ui,
-                ("lock", i),
-                x,
-                533.,
-                76.,
-                28.,
-                &sentence(name),
-                self.locked[i],
-            ) {
-                self.locked[i] = !self.locked[i];
-            }
-        }
-        if c.key(ui, "panic", 1084., 533., 64., 28., "Stop", false) {
+        let (x, y) = (20. + w, top + 272.);
+        self.locked_panel(ui, c, x, y, 2. * w + 1., bottom - y, "Coupling  ·  both bodies", SLATE, 1);
+        self.choice(ui, c, p, Topology, x + 14., y + 50., 150., 32.);
+        self.bar_grid(ui, c, p, coupling, x + 178., y + 46., 2. * w - 192., 4, SLATE);
+        // Modulation: the two LFOs, then the eight routes.
+        let (mx, my, mw, mh) = (20., 480., 1140., 220.);
+        self.locked_panel(ui, c, mx, my, mw, mh, "Modulation", SLATE, 2);
+        if c.key(ui, "panic", mx + mw - 120., my + 6., 62., 28., "Stop", false) {
             s.panic.store(1, Ordering::Relaxed);
             self.keyboard_notes = 0;
         }
+        for (k, (shape, rate, name)) in [(LfoShape, LfoRate, "LFO 1"), (Lfo2Shape, Lfo2Rate, "LFO 2")]
+            .into_iter()
+            .enumerate()
+        {
+            let lx = mx + 14. + k as f32 * 150.;
+            c.bold(lx, my + 50., 14., name, INK);
+            self.choice(ui, c, p, shape, lx, my + 72., 136., 28.);
+            self.bar(ui, c, p, (rate, "Rate"), lx, my + 110., 136., 12., SLATE);
+            lfo_view(c, p, rate, shape, lx, my + 146., 136., 56.);
+        }
+        c.fill(mx + 316., my + 52., 1., 156., 0., LINE);
+        let (rx0, ry0, rw) = (mx + 332., my + 56., mw - 346.);
+        let cw = (rw - 20.) / 2.;
         for (i, route) in ROUTES.into_iter().enumerate() {
-            let x = 34. + (i / 4) as f32 * 562.;
-            let y = 569. + (i % 4) as f32 * 32.;
-            self.choice(ui, c, p, route[0], x, y, 128., 28.);
-            c.center(x + 141., y + 14., 15., "→", MUTED);
-            self.choice(ui, c, p, route[1], x + 154., y, 146., 28.);
+            let rx = rx0 + (i / 4) as f32 * (cw + 20.);
+            let ry = ry0 + (i % 4) as f32 * 34.;
+            self.choice(ui, c, p, route[0], rx, ry, 112., 28.);
+            c.center(rx + 122., ry + 14., 14., "→", MUTED);
+            self.choice(ui, c, p, route[1], rx + 132., ry, 132., 28.);
             let col = if p.get(route[2]).abs() < 0.001 {
                 MUTED
             } else {
                 INK
             };
-            self.bar(ui, c, p, (route[2], ""), x + 312., y + 8., 190., 16., col);
-            c.right(x + 546., y + 5., 14., value_string(route[2], p), col);
+            self.bar(ui, c, p, (route[2], ""), rx + 276., ry + 8., cw - 320., 16., col);
+            c.right(rx + cw, ry + 5., 14., value_string(route[2], p), col);
+        }
+    }
+    /// A panel whose title bar has a lock: a locked section stays when Dice rolls.
+    fn locked_panel(
+        &mut self,
+        ui: &mut Ui,
+        c: &Canvas,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        title: &str,
+        color: Color32,
+        section: usize,
+    ) {
+        c.panel(x, y, w, h, 40., title, color);
+        let (lx, ly) = (x + w - 30., y + 12.);
+        let r = c
+            .hit(ui, ("lock", section, title), lx - 6., ly - 4., 28., 28., Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text("Locked sections stay when Dice rolls");
+        if r.clicked() {
+            self.locked[section] = !self.locked[section];
+        }
+        let on = self.locked[section];
+        let shackle: Vec<(f32, f32)> = (0..=16)
+            .map(|k| {
+                let a = PI * k as f32 / 16.;
+                let lift = if on { 0. } else { 3. };
+                (lx + 8. - 5. * a.cos(), ly + 8. - 6. * a.sin() - lift)
+            })
+            .collect();
+        c.path(shackle, 1.8, PANEL);
+        if on {
+            c.fill(lx, ly + 7., 16., 11., 2., PANEL);
+        } else {
+            c.border(lx, ly + 7., 16., 11., 2., PANEL);
+        }
+    }
+    /// Bars in `cols` columns, 38 apart.
+    fn bar_grid(
+        &mut self,
+        ui: &mut Ui,
+        c: &Canvas,
+        p: &mut Patch,
+        rows: &[Row],
+        x: f32,
+        y: f32,
+        w: f32,
+        cols: usize,
+        color: Color32,
+    ) {
+        let cw = (w - 14. * (cols as f32 - 1.)) / cols as f32;
+        for (k, row) in rows.iter().enumerate() {
+            let bx = x + (k % cols) as f32 * (cw + 14.);
+            let by = y + (k / cols) as f32 * 38.;
+            self.bar(ui, c, p, *row, bx, by, cw, 13., color);
         }
     }
     fn computer_keyboard(&mut self, ctx: &Context, s: &Shared) {
@@ -1414,13 +1604,17 @@ impl EditorState {
     }
 }
 /// The partials of a body, at their pitch above the note and their strength.
+/// How each partial of a body rings out: time across (8 s), pitch up, fading as it decays.
 fn body_view(c: &Canvas, p: &Patch, which: usize, x: f32, y: f32, w: f32, h: f32, color: Color32) {
     use Control::*;
-    let (model, morph, damping) =
-        [(MaterialA, MorphA, DampingA), (MaterialB, MorphB, DampingB)][which];
+    let (model, morph, decay, damping) = [
+        (MaterialA, MorphA, DecayA, DampingA),
+        (MaterialB, MorphB, DecayB, DampingB),
+    ][which];
     c.line((x, y + h), (x + w, y + h), 1., LINE);
     let model = p.get(model).round() as usize % 6;
     let share = p.get(morph);
+    let along = |r: f32| (r.ln() / 24_f32.ln()).clamp(0., 1.);
     for (model, share) in [(model, 1. - share), ((model + 1) % 6, share)] {
         let partials = timbre::partials(
             model,
@@ -1430,13 +1624,49 @@ fn body_view(c: &Canvas, p: &Patch, which: usize, x: f32, y: f32, w: f32, h: f32
             p.get(damping),
         );
         for (ratio, gain) in partials {
-            let at = x + 5. + (w - 10.) * (ratio.ln() / 24_f32.ln()).min(1.);
-            let tall = (gain * share).sqrt() * h * 1.5;
-            if tall > 1. {
-                c.line((at, y + h), (at, y + h - tall.min(h)), 2.5, color);
+            let gain = gain * share;
+            if gain < 0.002 {
+                continue;
             }
+            let row = y + h - 3. - along(ratio) * (h - 6.);
+            let life = p.get(decay) * (1. - p.get(damping) * along(ratio) * 0.85);
+            let len = (life / 8.).clamp(0.02, 1.) * w;
+            let (a, b) = (c.pt(x, row - 1.), c.pt(x + len, row + 1.));
+            let strong = color.gamma_multiply((gain.sqrt() * 1.6).min(1.));
+            let mut mesh = epaint::Mesh::default();
+            mesh.colored_vertex(pos2(a.x, a.y), strong);
+            mesh.colored_vertex(pos2(b.x, a.y), Color32::TRANSPARENT);
+            mesh.colored_vertex(pos2(b.x, b.y), Color32::TRANSPARENT);
+            mesh.colored_vertex(pos2(a.x, b.y), strong);
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            c.p.add(Shape::mesh(mesh));
         }
     }
+    c.right(x + w, y + 2., 12., value_string(decay, p), MUTED);
+}
+/// The exciter's level across its view, 0..1.
+fn exciter_level(p: &Patch, u: f32) -> f32 {
+    use Control::*;
+    // Bow, blow and reed are always held; the others burst, then hold at the energy.
+    let held = matches!(p.get(Exciter).round() as usize, 1 | 2 | 7);
+    let rise = (0.02 + p.get(Attack) * 0.4).min(0.5);
+    let fall = 0.03 + p.get(Position) * 0.12;
+    let sustain = 1. - (-u / rise * 3.).exp();
+    let level = if held {
+        sustain
+    } else {
+        ((-u / fall).exp() + p.get(Energy) * sustain).min(1.)
+    };
+    level * p.get(Force)
+}
+/// A steady pseudo-random value in -1..1, so the drawn noise doesn't flicker.
+fn noise(i: u32) -> f32 {
+    let mut x = i.wrapping_mul(0x9E37_79B9) ^ 0x85EB_CA6B;
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x2C1B_3C6D);
+    x ^= x >> 12;
+    (x & 0xFFFF) as f32 / 65535. * 2. - 1.
 }
 /// The last output samples.
 fn scope(c: &Canvas, s: &Shared, x: f32, y: f32, w: f32, h: f32) {
