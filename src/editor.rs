@@ -162,8 +162,13 @@ fn spacekidlabs(c: &Canvas, x: f32, y: f32, s: f32, ink: Color32) -> f32 {
     for (word, size, track, base) in [("SPACEKID", 32., 0.1, 41.92), ("LABS", 16., 1.15, 61.12)] {
         let pitch = size * (0.612 + track);
         for (i, ch) in word.chars().enumerate() {
-            let g = c.p.layout_no_wrap(ch.to_string(), FontId::new(size * k, mono.clone()), ink);
-            let baseline = g.rows.first().and_then(|r| r.glyphs.first()).map_or(0., |gl| gl.pos.y);
+            let g =
+                c.p.layout_no_wrap(ch.to_string(), FontId::new(size * k, mono.clone()), ink);
+            let baseline = g
+                .rows
+                .first()
+                .and_then(|r| r.glyphs.first())
+                .map_or(0., |gl| gl.pos.y);
             let pos = p(91.2 + pitch * i as f32, base) - vec2(0., baseline);
             right = right.max(pos.x + g.size().x);
             c.p.galley(pos, g, ink);
@@ -354,7 +359,8 @@ impl Canvas {
         );
         let d = size * 0.26;
         for (dx, dy) in [(-d, -d), (d, -d), (0., 0.), (-d, d), (d, d)] {
-            self.p.circle_filled(self.pt(cx + dx, cy + dy), size * 0.085 * self.s, col);
+            self.p
+                .circle_filled(self.pt(cx + dx, cy + dy), size * 0.085 * self.s, col);
         }
     }
     /// A floppy disk: the Save button.
@@ -393,7 +399,11 @@ impl Canvas {
         let start = arc[0];
         self.path(arc, 1.8, col);
         self.path(
-            vec![(start.0 - 4., start.1 - 5.), start, (start.0 + 5., start.1 - 3.)],
+            vec![
+                (start.0 - 4., start.1 - 5.),
+                start,
+                (start.0 + 5., start.1 - 3.),
+            ],
             1.8,
             col,
         );
@@ -630,7 +640,13 @@ impl EditorState {
         if prev.clicked() {
             self.step_preset(-1, p);
         }
-        c.center(x + 22., y + h / 2., 18., "‹", if prev.hovered() { PANEL } else { ON_INK });
+        c.center(
+            x + 22.,
+            y + h / 2.,
+            18.,
+            "‹",
+            if prev.hovered() { PANEL } else { ON_INK },
+        );
         let name = format!(
             "{}{}",
             self.preset_name(),
@@ -644,25 +660,41 @@ impl EditorState {
                     .rev()
                     .find(|g| g.1 <= self.preset)
                     .map_or("", |g| g.0);
-                format!("{} · {} / {}", group.to_uppercase(), self.preset + 1, PRESET_NAMES.len())
+                format!(
+                    "{} · {} / {}",
+                    group.to_uppercase(),
+                    self.preset + 1,
+                    PRESET_NAMES.len()
+                )
             }
         };
-        let name_w = c
-            .p
-            .layout_no_wrap(name.clone(), FontId::monospace(20. * c.s), PANEL)
-            .size()
-            .x
-            / c.s;
+        let name_w =
+            c.p.layout_no_wrap(name.clone(), FontId::monospace(20. * c.s), PANEL)
+                .size()
+                .x
+                / c.s;
         let name_w = name_w.clamp(150., 380.);
         let open = c
-            .hit(ui, "preset_open", x + 40., y, name_w + 12., h, Sense::click())
+            .hit(
+                ui,
+                "preset_open",
+                x + 40.,
+                y,
+                name_w + 12.,
+                h,
+                Sense::click(),
+            )
             .on_hover_cursor(CursorIcon::PointingHand);
         if open.clicked() {
             self.preset_open = !self.preset_open;
             self.menu = None;
             self.open_presets();
         }
-        let ink = if open.hovered() || self.preset_open { PANEL } else { ON_INK };
+        let ink = if open.hovered() || self.preset_open {
+            PANEL
+        } else {
+            ON_INK
+        };
         c.write(
             x + 46.,
             y + 17.,
@@ -679,10 +711,14 @@ impl EditorState {
         if next.clicked() {
             self.step_preset(1, p);
         }
-        c.center(nx, y + h / 2., 18., "›", if next.hovered() { PANEL } else { ON_INK });
-        if c
-            .button(ui, "save", x + 480., y + 12., 40., 32., "")
-        {
+        c.center(
+            nx,
+            y + h / 2.,
+            18.,
+            "›",
+            if next.hovered() { PANEL } else { ON_INK },
+        );
+        if c.button(ui, "save", x + 480., y + 12., 40., 32., "") {
             self.preset_open = true;
             self.menu = None;
             self.open_presets();
@@ -726,7 +762,13 @@ impl EditorState {
             } else if r.hovered() {
                 c.fill(bx + 5., y + 5., pw - 10., h - 10., 4., LINE);
             }
-            c.center(bx + pw / 2., y + h / 2., 15., label, if on { PANEL } else { INK });
+            c.center(
+                bx + pw / 2.,
+                y + h / 2.,
+                15.,
+                label,
+                if on { PANEL } else { INK },
+            );
         }
     }
     fn dice_buttons(&mut self, ui: &mut Ui, c: &Canvas, p: &mut Patch, x: f32, y: f32) {
@@ -1286,7 +1328,7 @@ impl EditorState {
                 let ph = u * cycles;
                 let raw = match kind {
                     0 => 1. - 4. * (ph.fract() - 0.5).abs() + noise(i as u32) * 0.15, // pluck
-                    1 => 2. * ph.fract() - 1.,                                         // bow
+                    1 => 2. * ph.fract() - 1.,                                        // bow
                     2 => noise(i as u32) * 0.8 + (ph * TAU).sin() * 0.2,              // blow
                     4 => (ph * TAU + 2.5 * (ph * TAU * p.get(FmRatio).max(0.5)).sin()).sin(),
                     5 => (ph * TAU * 3.).sin() * ((u * w / spacing).fract() * PI).sin(), // grains
@@ -1397,19 +1439,49 @@ impl EditorState {
             self.bar_grid(ui, c, p, rows, ix, picture + 12., iw, 2, color);
         }
         let (x, y) = (20. + w, top + 272.);
-        self.locked_panel(ui, c, x, y, 2. * w + 1., bottom - y, "Coupling  ·  both bodies", SLATE, 1);
+        self.locked_panel(
+            ui,
+            c,
+            x,
+            y,
+            2. * w + 1.,
+            bottom - y,
+            "Coupling  ·  both bodies",
+            SLATE,
+            1,
+        );
         self.choice(ui, c, p, Topology, x + 14., y + 50., 150., 32.);
-        self.bar_grid(ui, c, p, coupling, x + 178., y + 46., 2. * w - 192., 4, SLATE);
+        self.bar_grid(
+            ui,
+            c,
+            p,
+            coupling,
+            x + 178.,
+            y + 46.,
+            2. * w - 192.,
+            4,
+            SLATE,
+        );
         // Modulation: the two LFOs, then the eight routes.
         let (mx, my, mw, mh) = (20., 480., 1140., 220.);
         self.locked_panel(ui, c, mx, my, mw, mh, "Modulation", SLATE, 2);
-        if c.key(ui, "panic", mx + mw - 120., my + 6., 62., 28., "Stop", false) {
+        if c.key(
+            ui,
+            "panic",
+            mx + mw - 120.,
+            my + 6.,
+            62.,
+            28.,
+            "Stop",
+            false,
+        ) {
             s.panic.store(1, Ordering::Relaxed);
             self.keyboard_notes = 0;
         }
-        for (k, (shape, rate, name)) in [(LfoShape, LfoRate, "LFO 1"), (Lfo2Shape, Lfo2Rate, "LFO 2")]
-            .into_iter()
-            .enumerate()
+        for (k, (shape, rate, name)) in
+            [(LfoShape, LfoRate, "LFO 1"), (Lfo2Shape, Lfo2Rate, "LFO 2")]
+                .into_iter()
+                .enumerate()
         {
             let lx = mx + 14. + k as f32 * 150.;
             c.bold(lx, my + 50., 14., name, INK);
@@ -1431,7 +1503,17 @@ impl EditorState {
             } else {
                 INK
             };
-            self.bar(ui, c, p, (route[2], ""), rx + 276., ry + 8., cw - 320., 16., col);
+            self.bar(
+                ui,
+                c,
+                p,
+                (route[2], ""),
+                rx + 276.,
+                ry + 8.,
+                cw - 320.,
+                16.,
+                col,
+            );
             c.right(rx + cw, ry + 5., 14., value_string(route[2], p), col);
         }
     }
@@ -1451,7 +1533,15 @@ impl EditorState {
         c.panel(x, y, w, h, 40., title, color);
         let (lx, ly) = (x + w - 30., y + 12.);
         let r = c
-            .hit(ui, ("lock", section, title), lx - 6., ly - 4., 28., 28., Sense::click())
+            .hit(
+                ui,
+                ("lock", section, title),
+                lx - 6.,
+                ly - 4.,
+                28.,
+                28.,
+                Sense::click(),
+            )
             .on_hover_cursor(CursorIcon::PointingHand)
             .on_hover_text("Locked sections stay when Dice rolls");
         if r.clicked() {
