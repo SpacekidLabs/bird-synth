@@ -1011,7 +1011,15 @@ impl EditorState {
                 let folder = folder.to_path_buf();
                 std::thread::spawn(move || {
                     let _ = std::fs::create_dir_all(&folder);
-                    let _ = std::process::Command::new("open").arg(&folder).status();
+                    // `open` is macOS only: the button did nothing on Windows and Linux.
+                    let opener = if cfg!(target_os = "macos") {
+                        "open"
+                    } else if cfg!(windows) {
+                        "explorer"
+                    } else {
+                        "xdg-open"
+                    };
+                    let _ = std::process::Command::new(opener).arg(&folder).status();
                 });
             }
         }
