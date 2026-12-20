@@ -40,7 +40,7 @@ plugin=c.cast(plugin_ptr,c.POINTER(Plugin)).contents
 assert plugin.init(plugin_ptr)
 params=c.cast(plugin.extension(plugin_ptr,b'clap.params'),c.POINTER(Params)).contents
 count=params.count(plugin_ptr)
-assert count==70, count
+assert count==106, count  # 70 synth + 5 FX × 7 (on, mode, 4 bars, mix) + the hidden edit counter
 assert plugin.activate(plugin_ptr,48000.,1,256)
 latency=c.cast(plugin.extension(plugin_ptr,b'clap.latency'),c.POINTER(Latency)).contents.get(plugin_ptr)
 assert latency==72, latency
