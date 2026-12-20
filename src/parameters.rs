@@ -2,10 +2,12 @@
 use crate::{
     controls::{is_discrete, parse_value, value_text, Patch, N, SPECS},
     editor::{HEIGHT, WIDTH},
+    fx,
+    fx_params::FxParams,
 };
 use nih_plug::prelude::*;
 use nih_plug_egui::EguiState;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 #[derive(Params)]
 pub(crate) struct BirdParams {
     // The window of 0.4.0; the taller one before it was saved as "editor-state".
@@ -151,6 +153,14 @@ pub(crate) struct BirdParams {
     route8_amount: FloatParam,
     #[id = "scale_snap"]
     scale_snap: FloatParam,
+    // The FX tab (src/fx_params.rs).
+    #[nested(array, group = "FX")]
+    pub(crate) fx: [FxParams; fx::N],
+    #[persist = "fx-slots"]
+    pub(crate) fx_slots: Arc<RwLock<[u8; fx::SLOTS]>>,
+    /// Hidden, non-automatable counter bumped when FX slot layout changes so the DAW marks the project dirty.
+    #[id = "edits"]
+    pub(crate) edits: IntParam,
 }
 fn make_param(i: usize) -> FloatParam {
     let s = SPECS[i];
@@ -244,6 +254,18 @@ impl Default for BirdParams {
             route8_dest: make_param(67),
             route8_amount: make_param(68),
             scale_snap: make_param(69),
+            fx: std::array::from_fn(FxParams::new),
+            fx_slots: Arc::new(RwLock::new([0; fx::SLOTS])),
+            edits: IntParam::new(
+                "Edits",
+                0,
+                IntRange::Linear {
+                    min: 0,
+                    max: 1_000_000,
+                },
+            )
+            .non_automatable()
+            .hide(),
         }
     }
 }

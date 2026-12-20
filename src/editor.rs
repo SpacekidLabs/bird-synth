@@ -95,17 +95,17 @@ fn resize_corner(ctx: &Context, state: &EguiState) {
             }
         });
 }
-const BG: Color32 = Color32::from_rgb(230, 234, 232);
-const PANEL: Color32 = Color32::from_rgb(248, 250, 249);
-const INK: Color32 = Color32::from_rgb(24, 33, 30);
-const MUTED: Color32 = Color32::from_rgb(74, 85, 81);
-const LINE: Color32 = Color32::from_rgb(213, 220, 217);
+pub(crate) const BG: Color32 = Color32::from_rgb(230, 234, 232);
+pub(crate) const PANEL: Color32 = Color32::from_rgb(248, 250, 249);
+pub(crate) const INK: Color32 = Color32::from_rgb(24, 33, 30);
+pub(crate) const MUTED: Color32 = Color32::from_rgb(74, 85, 81);
+pub(crate) const LINE: Color32 = Color32::from_rgb(213, 220, 217);
 const SLATE: Color32 = Color32::from_rgb(61, 74, 69);
 const BODY_A: Color32 = Color32::from_rgb(166, 54, 10);
 const BODY_B: Color32 = Color32::from_rgb(31, 95, 139);
-const HOVER: Color32 = Color32::from_rgb(66, 73, 66);
-const ON_INK: Color32 = Color32::from_rgb(160, 175, 168);
-const WARM: Color32 = Color32::from_rgb(255, 150, 100);
+pub(crate) const HOVER: Color32 = Color32::from_rgb(66, 73, 66);
+pub(crate) const ON_INK: Color32 = Color32::from_rgb(160, 175, 168);
+pub(crate) const WARM: Color32 = Color32::from_rgb(255, 150, 100);
 
 /// The fonts are macOS's own; elsewhere egui's are used. "Monospace" is the bold face.
 fn fonts() -> FontDefinitions {
@@ -177,9 +177,17 @@ fn spacekidlabs(c: &Canvas, x: f32, y: f32, s: f32, ink: Color32) -> f32 {
     x + (right - at.x) / c.s
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    Front,
+    Advanced,
+    Fx,
+}
+
 pub struct EditorState {
     fonts_set: bool,
-    advanced: bool,
+    page: Page,
+    fx_ui: crate::fx_page::FxUiState,
     preset: usize,
     preset_open: bool,
     library: Library,
@@ -204,6 +212,7 @@ pub struct EditorState {
     octave: i8,
     keyboard_notes: u64,
     last_patch: Patch,
+    last_fx: crate::fx::FxPatch,
     loaded_this_frame: bool,
     /// The "Update available" banner; only the plugin and the standalone app check.
     update: Option<UpdateCheck>,
@@ -212,7 +221,8 @@ impl Default for EditorState {
     fn default() -> Self {
         Self {
             fonts_set: false,
-            advanced: false,
+            page: Page::Front,
+            fx_ui: crate::fx_page::FxUiState::default(),
             preset: 0,
             preset_open: false,
             library: Library::default(),
@@ -233,6 +243,7 @@ impl Default for EditorState {
             octave: 0,
             keyboard_notes: 0,
             last_patch: Patch::default(),
+            last_fx: crate::fx::FxPatch::default(),
             loaded_this_frame: false,
             update: None,
         }
@@ -245,16 +256,29 @@ pub trait ParamHost {
     fn begin(&mut self, index: usize);
     fn set(&mut self, index: usize, value: f32);
     fn end(&mut self, index: usize);
+    fn fx_set_on(&mut self, fx: usize, on: bool);
+    fn fx_set_mode(&mut self, fx: usize, mode: usize);
+    fn fx_begin_knob(&mut self, fx: usize, j: usize);
+    fn fx_set_knob(&mut self, fx: usize, j: usize, value: f32);
+    fn fx_end_knob(&mut self, fx: usize, j: usize);
+    fn fx_begin_mix(&mut self, fx: usize);
+    fn fx_set_mix(&mut self, fx: usize, value: f32);
+    fn fx_end_mix(&mut self, fx: usize);
+    fn fx_set_slots(&mut self, slots: [u8; crate::fx::SLOTS]);
 }
 /// Groups the edits made while the pointer is down into one host gesture per
 /// parameter, so a drag is one automation pass and one undo step.
 pub struct Gestures {
     open: [bool; controls::N],
+    fx_knob_open: [[bool; crate::fx::KNOBS]; crate::fx::N],
+    fx_mix_open: [bool; crate::fx::N],
 }
 impl Default for Gestures {
     fn default() -> Self {
         Self {
             open: [false; controls::N],
+            fx_knob_open: [[false; crate::fx::KNOBS]; crate::fx::N],
+            fx_mix_open: [false; crate::fx::N],
         }
     }
 }
@@ -281,23 +305,69 @@ impl Gestures {
             }
         }
     }
+    /// Call once per frame with the FX patch before and after drawing.
+    pub fn apply_fx(
+        &mut self,
+        before: &crate::fx::FxPatch,
+        after: &crate::fx::FxPatch,
+        pointer_down: bool,
+        host: &mut impl ParamHost,
+    ) {
+        if before.slots != after.slots {
+            host.fx_set_slots(after.slots);
+        }
+        for i in 0..crate::fx::N {
+            let a = &before.settings[i];
+            let b = &after.settings[i];
+            if a.on != b.on {
+                host.fx_set_on(i, b.on);
+            }
+            if a.mode != b.mode {
+                host.fx_set_mode(i, b.mode);
+            }
+            for j in 0..crate::fx::KNOBS {
+                if a.k[j] != b.k[j] {
+                    if !self.fx_knob_open[i][j] {
+                        host.fx_begin_knob(i, j);
+                        self.fx_knob_open[i][j] = true;
+                    }
+                    host.fx_set_knob(i, j, b.k[j]);
+                }
+                if self.fx_knob_open[i][j] && !pointer_down {
+                    host.fx_end_knob(i, j);
+                    self.fx_knob_open[i][j] = false;
+                }
+            }
+            if a.mix != b.mix {
+                if !self.fx_mix_open[i] {
+                    host.fx_begin_mix(i);
+                    self.fx_mix_open[i] = true;
+                }
+                host.fx_set_mix(i, b.mix);
+            }
+            if self.fx_mix_open[i] && !pointer_down {
+                host.fx_end_mix(i);
+                self.fx_mix_open[i] = false;
+            }
+        }
+    }
 }
-struct Canvas {
-    p: Painter,
-    origin: Pos2,
-    s: f32,
+pub(crate) struct Canvas {
+    pub(crate) p: Painter,
+    pub(crate) origin: Pos2,
+    pub(crate) s: f32,
 }
 impl Canvas {
-    fn pt(&self, x: f32, y: f32) -> Pos2 {
+    pub(crate) fn pt(&self, x: f32, y: f32) -> Pos2 {
         self.origin + vec2(x * self.s, y * self.s)
     }
-    fn rect(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
+    pub(crate) fn rect(&self, x: f32, y: f32, w: f32, h: f32) -> Rect {
         Rect::from_min_size(self.pt(x, y), vec2(w * self.s, h * self.s))
     }
-    fn fill(&self, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color32) {
+    pub(crate) fn fill(&self, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color32) {
         self.p.rect_filled(self.rect(x, y, w, h), r * self.s, col);
     }
-    fn border(&self, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color32) {
+    pub(crate) fn border(&self, x: f32, y: f32, w: f32, h: f32, r: f32, col: Color32) {
         self.p.rect_stroke(
             self.rect(x, y, w, h),
             r * self.s,
@@ -305,38 +375,46 @@ impl Canvas {
             StrokeKind::Inside,
         );
     }
-    fn write(&self, x: f32, y: f32, at: Align2, font: FontId, text: impl ToString, col: Color32) {
+    pub(crate) fn write(
+        &self,
+        x: f32,
+        y: f32,
+        at: Align2,
+        font: FontId,
+        text: impl ToString,
+        col: Color32,
+    ) {
         self.p.text(self.pt(x, y), at, text, font, col);
     }
-    fn text(&self, x: f32, y: f32, size: f32, text: impl ToString, col: Color32) {
+    pub(crate) fn text(&self, x: f32, y: f32, size: f32, text: impl ToString, col: Color32) {
         let font = FontId::proportional(size * self.s);
         self.write(x, y, Align2::LEFT_TOP, font, text, col);
     }
-    fn bold(&self, x: f32, y: f32, size: f32, text: impl ToString, col: Color32) {
+    pub(crate) fn bold(&self, x: f32, y: f32, size: f32, text: impl ToString, col: Color32) {
         let font = FontId::monospace(size * self.s);
         self.write(x, y, Align2::LEFT_TOP, font, text, col);
     }
-    fn right(&self, x: f32, y: f32, size: f32, text: impl ToString, col: Color32) {
+    pub(crate) fn right(&self, x: f32, y: f32, size: f32, text: impl ToString, col: Color32) {
         let font = FontId::monospace(size * self.s);
         self.write(x, y, Align2::RIGHT_TOP, font, text, col);
     }
-    fn center(&self, x: f32, y: f32, size: f32, text: impl ToString, col: Color32) {
+    pub(crate) fn center(&self, x: f32, y: f32, size: f32, text: impl ToString, col: Color32) {
         let font = FontId::monospace(size * self.s);
         self.write(x, y, Align2::CENTER_CENTER, font, text, col);
     }
-    fn line(&self, a: (f32, f32), b: (f32, f32), width: f32, col: Color32) {
+    pub(crate) fn line(&self, a: (f32, f32), b: (f32, f32), width: f32, col: Color32) {
         self.p.line_segment(
             [self.pt(a.0, a.1), self.pt(b.0, b.1)],
             Stroke::new(width * self.s, col),
         );
     }
-    fn path(&self, points: Vec<(f32, f32)>, width: f32, col: Color32) {
+    pub(crate) fn path(&self, points: Vec<(f32, f32)>, width: f32, col: Color32) {
         self.p.add(Shape::line(
             points.into_iter().map(|(x, y)| self.pt(x, y)).collect(),
             Stroke::new(width * self.s, col),
         ));
     }
-    fn hit(
+    pub(crate) fn hit(
         &self,
         ui: &mut Ui,
         id: impl std::hash::Hash,
@@ -544,6 +622,7 @@ impl EditorState {
         &mut self,
         ctx: &Context,
         p: &mut Patch,
+        fx: &mut crate::fx::FxPatch,
         shared: &Shared,
         resize: Option<&EguiState>,
     ) {
@@ -553,19 +632,31 @@ impl EditorState {
             ctx.set_fonts(fonts());
             self.fonts_set = true;
         }
-        if p.values != self.last_patch.values {
-            if let Some(index) = (0..PRESET_NAMES.len()).find(|&i| controls::preset(i).matches(p)) {
-                self.preset = index;
-                self.user = None;
-                self.modified = false;
-            } else if let Some(index) = self.library.find(p) {
-                self.user = Some(index);
-                self.modified = false;
-            } else {
-                self.modified = true;
+        if p.values != self.last_patch.values || *fx != self.last_fx {
+            // A factory preset is only the synth, so it matches whatever the rack holds;
+            // a saved sound carries its rack and wins when one is loaded.
+            let factory = (0..PRESET_NAMES.len()).find(|&i| controls::preset(i).matches(p));
+            let user = self.library.find(p, fx);
+            let empty_rack = fx.slots.iter().all(|&s| s == 0);
+            match (factory, user) {
+                (Some(_), Some(index)) if !empty_rack => {
+                    self.user = Some(index);
+                    self.modified = false;
+                }
+                (Some(index), _) => {
+                    self.preset = index;
+                    self.user = None;
+                    self.modified = false;
+                }
+                (None, Some(index)) => {
+                    self.user = Some(index);
+                    self.modified = false;
+                }
+                (None, None) => self.modified = true,
             }
         }
         let before = *p;
+        let before_fx = *fx;
         let mut visual = Visuals::light();
         visual.panel_fill = BG;
         visual.window_fill = PANEL;
@@ -585,17 +676,22 @@ impl EditorState {
                 s: scale,
             };
             c.fill(0., 0., WIDTH, HEIGHT, 0., BG);
-            self.header(ui, &c, p, shared);
-            if self.advanced {
-                self.advanced(ui, &c, p, shared);
-            } else {
-                self.front(ui, &c, p, shared);
+            self.header(ui, &c, p, fx, shared);
+            match self.page {
+                Page::Front => self.front(ui, &c, p, shared),
+                Page::Advanced => self.advanced(ui, &c, p, shared),
+                Page::Fx => {
+                    for (i, m) in MACROS.into_iter().enumerate() {
+                        self.macro_bar(ui, &c, p, m, 20. + i as f32 * 385.5);
+                    }
+                    crate::fx_page::draw(ui, &c, fx, &mut self.fx_ui);
+                }
             }
             if self.menu.is_some() {
                 self.dropdown(ui, &c, p);
             }
             if self.preset_open {
-                self.preset_menu(ui, &c, p);
+                self.preset_menu(ui, &c, p, fx);
             }
             if self.help {
                 self.help_panel(ui, &c, shared);
@@ -609,10 +705,13 @@ impl EditorState {
         if let Some(state) = resize {
             resize_corner(ctx, state);
         }
-        if p.values != before.values && !self.loaded_this_frame {
+        // Rack edits only change a saved sound; factory presets don't carry the rack.
+        let fx_edited = *fx != before_fx && self.user.is_some();
+        if (p.values != before.values || fx_edited) && !self.loaded_this_frame {
             self.modified = true;
         }
         self.last_patch = *p;
+        self.last_fx = *fx;
         self.computer_keyboard(ctx, shared);
         if let Some(update) = &mut self.update {
             update.show(
@@ -626,19 +725,26 @@ impl EditorState {
             );
         }
     }
-    fn header(&mut self, ui: &mut Ui, c: &Canvas, p: &mut Patch, s: &Shared) {
+    fn header(
+        &mut self,
+        ui: &mut Ui,
+        c: &Canvas,
+        p: &mut Patch,
+        fx: &mut crate::fx::FxPatch,
+        s: &Shared,
+    ) {
         // BIRD, a hairline, the SpaceKidLabs logo.
         c.bold(20., 17., 31., "BIRD", INK);
         c.fill(88., 24., 1., 28., 0., INK.gamma_multiply(0.45));
         spacekidlabs(c, 99., 38., 0.34, INK);
         // The preset screen: ‹ group · number / name ›, Save, Dice, Back, the level.
-        let (x, y, w, h) = (204., 10., 786., 56.);
+        let (x, y, w, h) = (204., 10., 730., 56.);
         c.fill(x, y, w, h, 6., INK);
         let prev = c
             .hit(ui, "previous", x, y, 40., h, Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
         if prev.clicked() {
-            self.step_preset(-1, p);
+            self.step_preset(-1, p, fx);
         }
         c.center(
             x + 22.,
@@ -673,7 +779,7 @@ impl EditorState {
                 .size()
                 .x
                 / c.s;
-        let name_w = name_w.clamp(150., 380.);
+        let name_w = name_w.clamp(150., 330.);
         let open = c
             .hit(
                 ui,
@@ -688,6 +794,7 @@ impl EditorState {
         if open.clicked() {
             self.preset_open = !self.preset_open;
             self.menu = None;
+            self.fx_ui.close();
             self.open_presets();
         }
         let ink = if open.hovered() || self.preset_open {
@@ -709,7 +816,7 @@ impl EditorState {
             .hit(ui, "next", nx - 14., y, 28., h, Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
         if next.clicked() {
-            self.step_preset(1, p);
+            self.step_preset(1, p, fx);
         }
         c.center(
             nx,
@@ -718,20 +825,21 @@ impl EditorState {
             "›",
             if next.hovered() { PANEL } else { ON_INK },
         );
-        if c.button(ui, "save", x + 480., y + 12., 40., 32., "") {
+        if c.button(ui, "save", x + 428., y + 12., 40., 32., "") {
             self.preset_open = true;
             self.menu = None;
+            self.fx_ui.close();
             self.open_presets();
             self.start_naming(ui);
         }
-        c.hit(ui, "save_hint", x + 480., y + 12., 40., 32., Sense::hover())
+        c.hit(ui, "save_hint", x + 428., y + 12., 40., 32., Sense::hover())
             .on_hover_text("Save this sound as a preset");
-        c.floppy(x + 500., y + 28., 18., PANEL);
-        self.dice_buttons(ui, c, p, x + 528., y + 12.);
+        c.floppy(x + 448., y + 28., 18., PANEL);
+        self.dice_buttons(ui, c, p, x + 476., y + 12.);
         for (row, peak) in [&s.peak_l, &s.peak_r].into_iter().enumerate() {
             let level = f32::from_bits(peak.load(Ordering::Relaxed));
             let part = ((20. * level.max(0.00001).log10() + 60.) / 60.).clamp(0., 1.);
-            let (mx, my, mw) = (x + 624., y + 19. + row as f32 * 12., 146.);
+            let (mx, my, mw) = (x + 576., y + 19. + row as f32 * 12., 138.);
             c.fill(mx, my, mw, 6., 0., HOVER);
             c.fill(mx, my, mw * part, 6., 0., PANEL);
             // The limiter works above -3 dBFS.
@@ -742,28 +850,34 @@ impl EditorState {
         if s.mts_connected.load(Ordering::Relaxed) > 0 {
             c.right(x + w - 16., y + 38., 11., "MTS-ESP", ON_INK);
         }
-        // Front | Advanced: one box, the open page an ink pill.
-        let (px, pw) = (1000., 80.);
-        c.fill(px, y, 2. * pw, h, 6., PANEL);
-        c.border(px, y, 2. * pw, h, 6., INK);
-        for (i, label) in ["Front", "Advanced"].into_iter().enumerate() {
-            let on = self.advanced == (i == 1);
-            let bx = px + i as f32 * pw;
+        // Front | Advanced | FX: one box, the open page an ink pill (no effect count).
+        let (px, total_w) = (944., 216.);
+        c.fill(px, y, total_w, h, 6., PANEL);
+        c.border(px, y, total_w, h, 6., INK);
+        let tabs: [(Page, &str, f32, f32); 3] = [
+            (Page::Front, "Front", 0., 70.),
+            (Page::Advanced, "Advanced", 70., 84.),
+            (Page::Fx, "FX", 154., 62.),
+        ];
+        for (i, (tab, label, ox, tw)) in tabs.into_iter().enumerate() {
+            let on = self.page == tab;
+            let bx = px + ox;
             let r = c
-                .hit(ui, ("page", i), bx, y, pw, h, Sense::click())
+                .hit(ui, ("page", i), bx, y, tw, h, Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand);
             if r.clicked() && !on {
-                self.advanced = i == 1;
+                self.page = tab;
                 self.preset_open = false;
                 self.menu = None;
+                self.fx_ui.close();
             }
             if on {
-                c.fill(bx + 5., y + 5., pw - 10., h - 10., 4., INK);
+                c.fill(bx + 5., y + 5., tw - 10., h - 10., 4., INK);
             } else if r.hovered() {
-                c.fill(bx + 5., y + 5., pw - 10., h - 10., 4., LINE);
+                c.fill(bx + 5., y + 5., tw - 10., h - 10., 4., LINE);
             }
             c.center(
-                bx + pw / 2.,
+                bx + tw / 2.,
                 y + h / 2.,
                 15.,
                 label,
@@ -803,23 +917,27 @@ impl EditorState {
         self.loaded_this_frame = true;
         self.preset = i;
         self.user = None;
+        // The FX rack stays as it is: factory presets are only the synth (as in ALIAS).
         *p = controls::preset(i);
         self.modified = false;
         self.preset_open = false;
+        self.fx_ui.close();
         self.status.clear();
     }
-    fn load_user(&mut self, i: usize, p: &mut Patch) {
+    fn load_user(&mut self, i: usize, p: &mut Patch, fx: &mut crate::fx::FxPatch) {
         let Some(entry) = self.library.entries.get(i) else {
             return;
         };
         self.loaded_this_frame = true;
         *p = entry.patch;
+        *fx = entry.fx;
         self.status.clear();
         self.user = Some(i);
         self.modified = false;
         self.preset_open = false;
+        self.fx_ui.close();
     }
-    fn step_preset(&mut self, by: isize, p: &mut Patch) {
+    fn step_preset(&mut self, by: isize, p: &mut Patch, fx: &mut crate::fx::FxPatch) {
         let factory = PRESET_NAMES.len();
         let count = factory + self.library.entries.len();
         let now = self.user.map_or(self.preset, |i| factory + i) as isize;
@@ -827,7 +945,7 @@ impl EditorState {
         if next < factory {
             self.load_preset(next, p);
         } else {
-            self.load_user(next - factory, p);
+            self.load_user(next - factory, p, fx);
         }
     }
     fn open_presets(&mut self) {
@@ -841,11 +959,11 @@ impl EditorState {
         self.user = path.and_then(|p| self.library.entries.iter().position(|e| e.path == p));
         self.user_page = self.user.unwrap_or(0) / USER_ROWS;
     }
-    fn save_preset(&mut self, p: &Patch) {
+    fn save_preset(&mut self, p: &Patch, fx: &crate::fx::FxPatch) {
         let Some(name) = self.naming.clone() else {
             return;
         };
-        match self.library.save(&name, p, self.confirm_replace) {
+        match self.library.save(&name, p, fx, self.confirm_replace) {
             Ok(index) => {
                 self.status.clear();
                 self.user = Some(index);
@@ -887,7 +1005,7 @@ impl EditorState {
         });
         ui.memory_mut(|m| m.request_focus(Id::new("preset_name")));
     }
-    fn preset_menu(&mut self, ui: &mut Ui, c: &Canvas, p: &mut Patch) {
+    fn preset_menu(&mut self, ui: &mut Ui, c: &Canvas, p: &mut Patch, fx: &mut crate::fx::FxPatch) {
         // The lists below are laid out from (24, 157).
         let origin = c.origin + vec2(180., -89.) * c.s;
         Area::new(Id::new("presets"))
@@ -905,7 +1023,7 @@ impl EditorState {
                 c.fill(24., 157., 800., 489., 4., INK);
                 self.factory_list(ui, c, p);
                 c.line((424., 173.), (424., 630.), 1., HOVER);
-                self.user_list(ui, c, p);
+                self.user_list(ui, c, p, fx);
             });
     }
     fn factory_list(&mut self, ui: &mut Ui, c: &Canvas, p: &mut Patch) {
@@ -944,7 +1062,7 @@ impl EditorState {
             }
         }
     }
-    fn user_list(&mut self, ui: &mut Ui, c: &Canvas, p: &mut Patch) {
+    fn user_list(&mut self, ui: &mut Ui, c: &Canvas, p: &mut Patch, fx: &mut crate::fx::FxPatch) {
         // Only failures need saying; the list shows the rest.
         c.right(807., 173., 14., &self.status, WARM);
         c.bold(441., 173., 14., "Your sounds", ON_INK);
@@ -982,7 +1100,7 @@ impl EditorState {
                 if self.user == Some(i) { WARM } else { PANEL },
             );
             if r.clicked() {
-                self.load_user(i, p);
+                self.load_user(i, p, fx);
             }
             if x.clicked() {
                 self.confirm_delete = Some(i);
@@ -1000,7 +1118,7 @@ impl EditorState {
         }
         c.line((441., 592.), (807., 592.), 1., HOVER);
         if self.naming.is_some() {
-            self.name_field(ui, c, p);
+            self.name_field(ui, c, p, fx);
             return;
         }
         if c.button(ui, "save_as", 432., 602., 110., 32., "Save sound…") {
@@ -1024,7 +1142,7 @@ impl EditorState {
             }
         }
     }
-    fn name_field(&mut self, ui: &mut Ui, c: &Canvas, p: &Patch) {
+    fn name_field(&mut self, ui: &mut Ui, c: &Canvas, p: &Patch, fx: &crate::fx::FxPatch) {
         let enter = ui.input(|i| i.key_pressed(Key::Enter));
         if self.confirm_replace {
             c.text(443., 607., 15., "That name is taken. Replace it?", WARM);
@@ -1045,7 +1163,7 @@ impl EditorState {
         if c.button(ui, "save_name", 664., 602., 70., 32., label)
             || (enter && !self.confirm_replace)
         {
-            self.save_preset(p);
+            self.save_preset(p, fx);
         }
         if c.button(ui, "save_cancel", 738., 602., 70., 32., "Cancel") {
             self.naming = None;

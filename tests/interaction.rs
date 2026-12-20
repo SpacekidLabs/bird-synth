@@ -21,7 +21,8 @@ fn frame(
         focused: true,
         ..Default::default()
     };
-    let _ = ctx.run(input, |ctx| state.draw(ctx, patch, shared, None));
+    let mut fx = bird::fx::FxPatch::default();
+    let _ = ctx.run(input, |ctx| state.draw(ctx, patch, &mut fx, shared, None));
 }
 fn press(x: f32, y: f32, pressed: bool) -> Event {
     Event::PointerButton {
@@ -113,7 +114,7 @@ fn keyboard_press_release_and_focus_loss_update_note_state() {
             focused: false,
             ..Default::default()
         },
-        |ctx| state.draw(ctx, &mut p, &s, None),
+        |ctx| state.draw(ctx, &mut p, &mut bird::fx::FxPatch::default(), &s, None),
     );
     assert_eq!(s.keys.load(Ordering::Relaxed), 0);
 }
@@ -135,6 +136,15 @@ impl ParamHost for LateHost {
     fn end(&mut self, index: usize) {
         self.log.push(("end", index));
     }
+    fn fx_set_on(&mut self, _: usize, _: bool) {}
+    fn fx_set_mode(&mut self, _: usize, _: usize) {}
+    fn fx_begin_knob(&mut self, _: usize, _: usize) {}
+    fn fx_set_knob(&mut self, _: usize, _: usize, _: f32) {}
+    fn fx_end_knob(&mut self, _: usize, _: usize) {}
+    fn fx_begin_mix(&mut self, _: usize) {}
+    fn fx_set_mix(&mut self, _: usize, _: f32) {}
+    fn fx_end_mix(&mut self, _: usize) {}
+    fn fx_set_slots(&mut self, _: [u8; bird::fx::SLOTS]) {}
 }
 #[test]
 fn a_drag_is_one_host_gesture() {
@@ -301,20 +311,20 @@ fn dice_respects_locks_and_back_restores_the_sound() {
             time += 0.4;
         }
     };
-    click(1100., 38., &mut p); // Advanced
+    click(1056., 38., &mut p); // Advanced
     click(284., 96., &mut p); // Lock the exciter (its title bar)
     let before = p;
-    click(752., 38., &mut p); // Dice
+    click(700., 38., &mut p); // Dice
     assert_ne!(p.values, before.values);
     assert_eq!(p.get(Control::Brightness), before.get(Control::Brightness));
     assert_ne!(p.get(Control::Scan), before.get(Control::Scan));
     let first = p;
-    click(752., 38., &mut p);
+    click(700., 38., &mut p);
     p.set(Control::Gain, -20.);
-    click(800., 38., &mut p); // Back
+    click(748., 38., &mut p); // Back
     assert_eq!(p.get(Control::Gain), -20.);
     assert_eq!(p.get(Control::Scan), first.get(Control::Scan));
-    click(800., 38., &mut p);
+    click(748., 38., &mut p);
     assert_eq!(p.get(Control::Scan), before.get(Control::Scan));
 }
 
@@ -370,4 +380,39 @@ fn every_control_is_on_the_advanced_page() {
         assert!(shown, "{name}");
     }
     assert!(page.contains("ROUTES.into_iter()"));
+}
+
+#[test]
+fn factory_presets_leave_the_fx_rack_alone() {
+    let ctx = Context::default();
+    let mut state = EditorState::default();
+    let mut p = Patch::default();
+    let shared = Shared::default();
+    let mut fx = bird::fx::FxPatch {
+        slots: [1, 5, 0, 0, 0],
+        ..Default::default()
+    };
+    fx.settings[0].mix = 42.;
+    let rack = fx;
+    let mut time = 0.;
+    // The preset screen's ‹ arrow: the factory sound before this one.
+    for events in [
+        vec![Event::PointerMoved(pos2(224., 38.))],
+        vec![press(224., 38., true)],
+        vec![press(224., 38., false)],
+        vec![],
+    ] {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1180., 720.))),
+            events,
+            time: Some(time),
+            focused: true,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| state.draw(ctx, &mut p, &mut fx, &shared, None));
+        time += 0.4;
+    }
+    let last = bird::controls::PRESET_NAMES.len() - 1;
+    assert!(p.matches(&bird::controls::preset(last)));
+    assert_eq!(fx, rack);
 }

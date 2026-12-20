@@ -1,5 +1,8 @@
 //! User presets: one shareable JSON file per preset.
-use crate::controls::{is_discrete, param_id, Patch, N, SPECS};
+use crate::{
+    controls::{is_discrete, param_id, Patch, N, SPECS},
+    fx::{self, FxPatch},
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -11,21 +14,38 @@ const VERSION: u32 = 1;
 const MAX_NAME: usize = 48;
 const MAX_FILE: u64 = 1 << 20;
 
-pub fn to_json(name: &str, patch: &Patch) -> String {
+pub fn to_json(name: &str, patch: &Patch, fx_patch: &FxPatch) -> String {
     let params: serde_json::Map<String, serde_json::Value> = (0..N)
         .map(|i| (param_id(i), (patch.values[i] as f64).into()))
+        .collect();
+    let slots = fx::clean_slots(fx_patch.slots);
+    let effects: Vec<serde_json::Value> = (0..fx::N)
+        .map(|i| {
+            let s = fx_patch.settings[i];
+            serde_json::json!({
+                "id": fx::SPECS[i].name,
+                "on": s.on,
+                "mode": s.mode,
+                "knobs": s.k.iter().map(|&v| v as f64).collect::<Vec<_>>(),
+                "mix": s.mix as f64,
+            })
+        })
         .collect();
     let preset = serde_json::json!({
         "format": FORMAT,
         "version": VERSION,
         "name": name,
         "params": params,
+        "fx": {
+            "slots": slots,
+            "effects": effects,
+        },
     });
     format!("{preset:#}\n")
 }
 /// Missing parameters keep their defaults and unknown ones are ignored, so files
 /// from older and newer versions load.
-pub fn from_json(text: &str) -> Option<(Option<String>, Patch)> {
+pub fn from_json(text: &str) -> Option<(Option<String>, Patch, FxPatch)> {
     let json: serde_json::Value = serde_json::from_str(text).ok()?;
     if json.get("format")?.as_str()? != FORMAT {
         return None;
@@ -38,8 +58,52 @@ pub fn from_json(text: &str) -> Option<(Option<String>, Patch)> {
             patch.values[i] = if is_discrete(i) { value.round() } else { value };
         }
     }
+    let mut fx_patch = FxPatch::default();
+    if let Some(fx_obj) = json.get("fx").and_then(|v| v.as_object()) {
+        if let Some(arr) = fx_obj.get("slots").and_then(|v| v.as_array()) {
+            let mut slots = [0u8; fx::SLOTS];
+            for (slot, val) in slots.iter_mut().zip(arr.iter()) {
+                if let Some(n) = val.as_u64() {
+                    *slot = n.min(255) as u8;
+                }
+            }
+            fx_patch.slots = fx::clean_slots(slots);
+        }
+        if let Some(effs) = fx_obj.get("effects").and_then(|v| v.as_array()) {
+            for eff in effs {
+                let Some(obj) = eff.as_object() else {
+                    continue;
+                };
+                let Some(id) = obj.get("id").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let Some(idx) = fx::SPECS.iter().position(|s| s.name == id) else {
+                    continue;
+                };
+                let spec = &fx::SPECS[idx];
+                let st = &mut fx_patch.settings[idx];
+                if let Some(on) = obj.get("on").and_then(|v| v.as_bool()) {
+                    st.on = on;
+                }
+                if let Some(m) = obj.get("mode").and_then(|v| v.as_u64()) {
+                    st.mode = (m as usize).min(spec.modes.len() - 1);
+                }
+                if let Some(ks) = obj.get("knobs").and_then(|v| v.as_array()) {
+                    for (j, val) in ks.iter().enumerate().take(fx::KNOBS) {
+                        if let Some(v) = val.as_f64() {
+                            let k = &spec.knobs[j];
+                            st.k[j] = (v as f32).clamp(k.min, k.max);
+                        }
+                    }
+                }
+                if let Some(mix) = obj.get("mix").and_then(|v| v.as_f64()) {
+                    st.mix = (mix as f32).clamp(0., 100.);
+                }
+            }
+        }
+    }
     let name = json.get("name").and_then(|n| n.as_str()).map(clean_name);
-    Some((name.filter(|n| !n.is_empty()), patch))
+    Some((name.filter(|n| !n.is_empty()), patch, fx_patch))
 }
 fn clean_name(name: &str) -> String {
     let printable: String = name.chars().filter(|c| !c.is_control()).collect();
@@ -70,6 +134,7 @@ pub struct Entry {
     pub name: String,
     pub path: PathBuf,
     pub patch: Patch,
+    pub fx: FxPatch,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum SaveError {
@@ -194,12 +259,13 @@ impl Library {
             let Ok(text) = fs::read_to_string(&path) else {
                 continue;
             };
-            if let Some((name, patch)) = from_json(&text) {
+            if let Some((name, patch, fx)) = from_json(&text) {
                 let stem = path.file_stem().unwrap_or_default().to_string_lossy();
                 self.entries.push(Entry {
                     name: name.unwrap_or_else(|| stem.into_owned()),
                     path,
                     patch,
+                    fx,
                 });
             }
         }
@@ -207,7 +273,13 @@ impl Library {
             .sort_by_key(|e| (e.name.to_lowercase(), e.path.clone()));
     }
     /// Returns the saved preset's index.
-    pub fn save(&mut self, name: &str, patch: &Patch, replace: bool) -> Result<usize, SaveError> {
+    pub fn save(
+        &mut self,
+        name: &str,
+        patch: &Patch,
+        fx: &FxPatch,
+        replace: bool,
+    ) -> Result<usize, SaveError> {
         let name = clean_name(name);
         let file = file_name(&name);
         if name.is_empty() || file.starts_with('.') || file.starts_with(&format!(".{EXTENSION}")) {
@@ -221,7 +293,7 @@ impl Library {
         // Written beside the target first, so a failed save leaves the old file whole.
         let partial = path.with_extension("partial");
         fs::create_dir_all(&dir)
-            .and_then(|_| fs::write(&partial, to_json(&name, patch)))
+            .and_then(|_| fs::write(&partial, to_json(&name, patch, fx)))
             .and_then(|_| fs::rename(&partial, &path))
             .map_err(|_| {
                 let _ = fs::remove_file(&partial);
@@ -242,8 +314,10 @@ impl Library {
         self.refresh();
         deleted
     }
-    pub fn find(&self, patch: &Patch) -> Option<usize> {
-        self.entries.iter().position(|e| e.patch.matches(patch))
+    pub fn find(&self, patch: &Patch, fx: &FxPatch) -> Option<usize> {
+        self.entries
+            .iter()
+            .position(|e| e.patch.matches(patch) && e.fx.matches(fx))
     }
 }
 
@@ -297,37 +371,47 @@ mod tests {
         let (one, two) = (Folder::new("one"), Folder::new("two"));
         let mut library = Library::at(&one.0);
         let patch = preset(6);
-        let saved = library.save("Rust / 2: \"hé\"", &patch, false).unwrap();
+        let mut fx = FxPatch {
+            slots: [1, 3, 0, 0, 0],
+            ..Default::default()
+        };
+        fx.settings[0].k[0] = 24.0;
+        let saved = library
+            .save("Rust / 2: \"hé\"", &patch, &fx, false)
+            .unwrap();
         let entry = &library.entries[saved];
         assert_eq!(entry.name, "Rust / 2: \"hé\"");
         assert_eq!(entry.patch.values, patch.values);
+        assert!(entry.fx.matches(&fx));
         let elsewhere = Library::at(&one.0);
-        assert_eq!(elsewhere.find(&patch), Some(0));
+        assert_eq!(elsewhere.find(&patch, &fx), Some(0));
         fs::create_dir_all(&two.0).unwrap();
         fs::copy(&entry.path, two.0.join("renamed.birdpreset")).unwrap();
         let mac = Library::at(&two.0);
         assert_eq!(mac.entries[0].patch.values, patch.values);
+        assert!(mac.entries[0].fx.matches(&fx));
         assert_eq!(mac.entries[0].name, "Rust / 2: \"hé\"");
     }
     #[test]
     fn overwriting_is_explicit_and_deleting_removes_the_file() {
         let folder = Folder::new("replace");
         let mut library = Library::at(&folder.0);
-        assert_eq!(library.save("Moss", &preset(1), false), Ok(0));
+        let fx = FxPatch::default();
+        assert_eq!(library.save("Moss", &preset(1), &fx, false), Ok(0));
         assert_eq!(
-            library.save("Moss", &preset(2), false),
+            library.save("Moss", &preset(2), &fx, false),
             Err(SaveError::Exists)
         );
         assert_eq!(library.entries[0].patch.values, preset(1).values);
-        assert_eq!(library.save("Moss", &preset(2), true), Ok(0));
+        assert_eq!(library.save("Moss", &preset(2), &fx, true), Ok(0));
         assert_eq!(library.entries[0].patch.values, preset(2).values);
-        assert_eq!(library.save("Bark", &preset(3), false), Ok(0));
+        assert_eq!(library.save("Bark", &preset(3), &fx, false), Ok(0));
         assert!(library.delete(1));
         assert_eq!(library.entries.len(), 1);
         assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1);
         for name in ["", "  ", "\n", "..", "."] {
             assert_eq!(
-                library.save(name, &preset(1), false),
+                library.save(name, &preset(1), &fx, false),
                 Err(SaveError::NoName),
                 "{name:?}"
             );
@@ -337,12 +421,13 @@ mod tests {
     fn files_from_older_and_newer_versions_load() {
         let text = r#"{"format":"bird-preset","version":7,"name":"Old",
             "params":{"exciter":2.0,"gain":-900,"decay_a":"long","from_the_future":3}}"#;
-        let (name, patch) = from_json(text).unwrap();
+        let (name, patch, fx) = from_json(text).unwrap();
         assert_eq!(name.as_deref(), Some("Old"));
         assert_eq!(patch.get(Exciter), 2.);
         assert_eq!(patch.get(Gain), -48.);
         assert_eq!(patch.get(DecayA), SPECS[DecayA as usize].default);
         assert_eq!(patch.get(Scan), SPECS[Scan as usize].default);
+        assert_eq!(fx.slots, [0; fx::SLOTS]);
     }
     #[test]
     fn other_files_are_skipped() {
@@ -356,7 +441,7 @@ mod tests {
         .unwrap();
         fs::write(
             folder.0.join("c.txt"),
-            to_json("Text file", &Patch::default()),
+            to_json("Text file", &Patch::default(), &FxPatch::default()),
         )
         .unwrap();
         assert!(Library::at(&folder.0).entries.is_empty());

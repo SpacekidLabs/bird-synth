@@ -16,8 +16,10 @@ struct App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &eframe::egui::Context, _: &mut eframe::Frame) {
         let mut p = self.shared.read();
-        self.state.draw(ctx, &mut p, &self.shared, None);
+        let mut fx = self.shared.read_fx();
+        self.state.draw(ctx, &mut p, &mut fx, &self.shared, None);
         self.shared.write(&p);
+        self.shared.write_fx(&fx);
         if ctx.input(|i| i.key_pressed(eframe::egui::Key::F12)) {
             ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Screenshot(Default::default()));
         }
@@ -71,8 +73,16 @@ fn build_stream<T: cpal::SizedSample + cpal::FromSample<f32>>(
         config,
         move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
             let patch = shared.read();
+            let fx = shared.read_fx();
             engine.refresh_tuning(&shared);
             engine.sync_ui(&shared);
+            engine.set_fx(
+                &fx,
+                bird::fx::Clock {
+                    tempo: 120.,
+                    beat: None,
+                },
+            );
             for frame in data.chunks_mut(channels) {
                 let (l, r) = engine.tick(&patch);
                 for (ch, sample) in frame.iter_mut().enumerate() {

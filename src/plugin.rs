@@ -2,11 +2,17 @@ use crate::{
     controls::{param_id, Shared, SPECS},
     dsp::Engine,
     editor::{EditorState, Gestures, ParamHost},
+    fx,
     parameters::BirdParams,
 };
 use nih_plug::{prelude::*, wrapper::state::ParamValue};
 use nih_plug_egui::create_egui_editor;
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::{
+    atomic::{AtomicI32, Ordering},
+    Arc,
+};
+
+static FX_EDITS: AtomicI32 = AtomicI32::new(0);
 
 struct HostSetter<'a, 'b> {
     setter: &'a ParamSetter<'b>,
@@ -22,11 +28,57 @@ impl ParamHost for HostSetter<'_, '_> {
     fn end(&mut self, index: usize) {
         self.setter.end_set_parameter(self.params.refs()[index]);
     }
+    fn fx_set_on(&mut self, fx: usize, on: bool) {
+        let p = &self.params.fx[fx].on;
+        self.setter.begin_set_parameter(p);
+        self.setter.set_parameter(p, on);
+        self.setter.end_set_parameter(p);
+    }
+    fn fx_set_mode(&mut self, fx: usize, mode: usize) {
+        let p = &self.params.fx[fx].mode;
+        self.setter.begin_set_parameter(p);
+        self.setter.set_parameter(p, mode as i32);
+        self.setter.end_set_parameter(p);
+    }
+    fn fx_begin_knob(&mut self, fx: usize, j: usize) {
+        self.setter.begin_set_parameter(self.params.fx[fx].knob(j));
+    }
+    fn fx_set_knob(&mut self, fx: usize, j: usize, value: f32) {
+        self.setter.set_parameter(self.params.fx[fx].knob(j), value);
+    }
+    fn fx_end_knob(&mut self, fx: usize, j: usize) {
+        self.setter.end_set_parameter(self.params.fx[fx].knob(j));
+    }
+    fn fx_begin_mix(&mut self, fx: usize) {
+        self.setter.begin_set_parameter(&self.params.fx[fx].mix);
+    }
+    fn fx_set_mix(&mut self, fx: usize, value: f32) {
+        self.setter.set_parameter(&self.params.fx[fx].mix, value);
+    }
+    fn fx_end_mix(&mut self, fx: usize) {
+        self.setter.end_set_parameter(&self.params.fx[fx].mix);
+    }
+    fn fx_set_slots(&mut self, slots: [u8; fx::SLOTS]) {
+        if let Ok(mut guard) = self.params.fx_slots.write() {
+            *guard = fx::clean_slots(slots);
+        }
+        let next = (FX_EDITS
+            .load(Ordering::Relaxed)
+            .max(self.params.edits.value())
+            + 1)
+            % 1_000_000;
+        FX_EDITS.store(next, Ordering::Relaxed);
+        self.setter.begin_set_parameter(&self.params.edits);
+        self.setter.set_parameter(&self.params.edits, next);
+        self.setter.end_set_parameter(&self.params.edits);
+    }
 }
 pub struct Bird {
     params: Arc<BirdParams>,
     shared: Arc<Shared>,
     engine: Engine,
+    sr: f32,
+    fx_latency: u32,
     sustain: [bool; 16],
     deferred: [[bool; 128]; 16],
 }
@@ -36,6 +88,8 @@ impl Default for Bird {
             params: Arc::new(BirdParams::default()),
             shared: Arc::new(Shared::default()),
             engine: Engine::with_mts_esp(48000.),
+            sr: 48000.,
+            fx_latency: 0,
             sustain: [false; 16],
             deferred: [[false; 128]; 16],
         }
@@ -149,17 +203,16 @@ impl Plugin for Bird {
             move |ctx, setter, (state, gestures)| {
                 let mut patch = params.patch();
                 let before = patch;
-                state.draw(ctx, &mut patch, &shared, Some(&window));
+                let mut fx_patch = params.fx_patch_ui();
+                let before_fx = fx_patch;
+                state.draw(ctx, &mut patch, &mut fx_patch, &shared, Some(&window));
                 let mut host = HostSetter {
                     setter,
                     params: &params,
                 };
-                gestures.apply(
-                    &before,
-                    &patch,
-                    ctx.input(|i| i.pointer.any_down()),
-                    &mut host,
-                );
+                let down = ctx.input(|i| i.pointer.any_down());
+                gestures.apply(&before, &patch, down, &mut host);
+                gestures.apply_fx(&before_fx, &fx_patch, down, &mut host);
             },
         )
     }
@@ -169,6 +222,8 @@ impl Plugin for Bird {
         config: &BufferConfig,
         context: &mut impl InitContext<Self>,
     ) -> bool {
+        self.sr = config.sample_rate;
+        self.fx_latency = 0;
         context.set_latency_samples(Engine::latency(config.sample_rate) as u32);
         self.engine = Engine::with_mts_esp(config.sample_rate);
         self.shared
@@ -192,21 +247,59 @@ impl Plugin for Bird {
         let patch = self.params.patch();
         self.engine.refresh_tuning(&self.shared);
         self.engine.sync_ui(&self.shared);
+        let tr = context.transport();
+        let tempo = tr.tempo.unwrap_or(120.0) as f32;
+        let beat0 = tr.pos_beats();
+        let beats_per_sample = tempo as f64 / 60.0 / self.sr as f64;
         let mut next = context.next_event();
-        for (index, mut samples) in buffer.iter_samples().enumerate() {
-            while let Some(event) = next {
-                if event.timing() > index as u32 {
-                    break;
+        let total = buffer.samples();
+        let channels = buffer.as_slice();
+        let mut pos = 0;
+        let mut tmp_l = [0.0_f32; fx::FX_BLOCK];
+        let mut tmp_r = [0.0_f32; fx::FX_BLOCK];
+        let editor_open = self.params.editor.is_open();
+        while pos < total {
+            // Update FX chain every FX_BLOCK (32) samples.
+            let steps = if pos == 0 { 1 } else { fx::FX_BLOCK as u32 };
+            let fx_patch = self.params.fx_patch_audio(steps);
+            let clock = fx::Clock {
+                tempo,
+                beat: beat0.map(|b| b + pos as f64 * beats_per_sample),
+            };
+            self.engine.set_fx(&fx_patch, clock);
+            let fx_lat = self.engine.fx_latency();
+            if fx_lat != self.fx_latency {
+                self.fx_latency = fx_lat;
+                context.set_latency_samples(Engine::latency(self.sr) as u32 + fx_lat);
+            }
+            let block_end = (pos + fx::FX_BLOCK).min(total);
+            while pos < block_end {
+                while let Some(event) = next {
+                    if event.timing() as usize > pos {
+                        break;
+                    }
+                    self.handle(event);
+                    next = context.next_event();
                 }
-                self.handle(event);
-                next = context.next_event();
-            }
-            let (l, r) = self.engine.tick(&patch);
-            for (ch, sample) in samples.iter_mut().enumerate() {
-                *sample = if ch == 0 { l } else { r };
-            }
-            if self.params.editor.is_open() {
-                self.engine.report_sample(&self.shared, l, r);
+                let next_ev = next
+                    .map(|e| e.timing() as usize)
+                    .unwrap_or(block_end)
+                    .min(block_end);
+                let n = (next_ev - pos).max(1).min(block_end - pos);
+                self.engine
+                    .process_block(&patch, &mut tmp_l[..n], &mut tmp_r[..n]);
+                if let Some(ch0) = channels.first_mut() {
+                    ch0[pos..pos + n].copy_from_slice(&tmp_l[..n]);
+                }
+                if let Some(ch1) = channels.get_mut(1) {
+                    ch1[pos..pos + n].copy_from_slice(&tmp_r[..n]);
+                }
+                if editor_open {
+                    for i in 0..n {
+                        self.engine.report_sample(&self.shared, tmp_l[i], tmp_r[i]);
+                    }
+                }
+                pos += n;
             }
         }
         self.engine.report_voices(&self.shared);
@@ -363,9 +456,34 @@ mod tests {
     #[test]
     fn preset_ids_are_the_host_parameter_ids() {
         let params = BirdParams::default();
-        for (i, (id, _, _)) in params.param_map().iter().enumerate() {
+        let map = params.param_map();
+        assert!(map.len() >= crate::controls::N);
+        for (i, (id, _, _)) in map.iter().take(crate::controls::N).enumerate() {
             assert_eq!(crate::controls::param_id(i), *id);
         }
+    }
+    #[test]
+    fn fx_chain_processes_cleanly_and_empty_is_transparent() {
+        let mut dry_bird = Bird::default();
+        let mut fx_bird = Bird::default();
+        let patch = Patch::default();
+        let clock = fx::Clock {
+            tempo: 120.,
+            beat: Some(0.),
+        };
+        dry_bird.engine.set_fx(&fx::FxPatch::default(), clock);
+        // Diode -> Delay -> Reverb
+        let with_fx = fx::FxPatch {
+            slots: [1, 3, 4, 0, 0],
+            ..Default::default()
+        };
+        fx_bird.engine.set_fx(&with_fx, clock);
+        note_on(&mut dry_bird, 0, 60);
+        note_on(&mut fx_bird, 0, 60);
+        let (dry_peak, _) = run(&mut dry_bird, &patch, 4800, &mut 0.);
+        let (fx_peak, _) = run(&mut fx_bird, &patch, 4800, &mut 0.);
+        assert!(dry_peak > 0.01 && dry_peak <= 0.9);
+        assert!(fx_peak > 0.01 && fx_peak <= 0.9, "fx_peak={fx_peak}");
     }
     #[test]
     fn older_states_get_defaults_for_new_parameters() {

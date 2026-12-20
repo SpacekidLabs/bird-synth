@@ -81,11 +81,28 @@ Load **Chromatic Weather**, **Molten Glass**, **Breathing Circuit**, or **Dust C
 - **Velocity:** harder notes are brighter, shorter in contact and struck nearer the edge, without any routing. A Velocity route to brightness, position or FM index takes the place of that part.
 - **Release:** note-off puts a damper on the bodies, so a note ends like a touched string or bell, highs first. Short values damp harder; the longest, *Ring out*, leaves the bodies alone.
 - **Advanced:** every control, and eight bipolar modulation routes with nine sources and fifteen targets. A route at zero is off.
+- **FX:** a rack of five slots after the output, empty until you add an effect.
 - Drag a bar or click in it; Shift gives fine steps, double-click resets.
+
+## FX
+
+The **FX** page is a rack of five slots that the sound goes through after Output, before the limiter. It starts empty. Click an empty slot and pick one of SpaceKidLabs' five free signature effects; each one can be in the rack once.
+
+![BIRD FX page](assets/bird-fx.png)
+
+| Effect | Modes | Bars |
+| --- | --- | --- |
+| Diode | GE-LED, SI-SI, GE-GE, LED-LED, SI-GE (which diodes clip each side) | Drive, Cap, Bias, Blend |
+| Phaser | Free, Sync (to the host tempo), Hits | Depth, Centre, Feedback, Drift |
+| Chorus | Golden, Plain | Rate, Depth, Width, Age |
+| Delay | Tape, BBD, Dub, Reverse, Bounce; the time is a note value at the host tempo | Time, Feedback, Tone, Width |
+| Reverb | Room, Hall, Room Hall, Spring A, Spring B, Bloom, Moving | Decay, Pre-delay, Tone, Drive |
+
+Every strip also has **Mix**. The dot in a strip's header turns it off and on, × takes it out, and dragging a strip by its number moves it to another slot. The rack is saved with your session and in your saved sounds. Factory sounds don't change it, so you can step through them with your effects on.
 
 ## Presets
 
-Click the preset name to open the menu. The factory sounds are nine textures, nine struck or plucked sounds and three for microtonal playing: the upper modes of *Scale Bells* and *Scale Plate* follow the MTS-ESP master's scale, and *Odd Harp* has odd harmonics only. **Save sound…** stores the current sound in *Your sounds*; saving under a taken name asks before replacing it, and the × on a row deletes its file after asking.
+Click the preset name to open the menu. Factory sounds change only the synth; a sound you save keeps the FX rack with it. The factory sounds are nine textures, nine struck or plucked sounds and three for microtonal playing: the upper modes of *Scale Bells* and *Scale Plate* follow the MTS-ESP master's scale, and *Odd Harp* has odd harmonics only. **Save sound…** stores the current sound in *Your sounds*; saving under a taken name asks before replacing it, and the × on a row deletes its file after asking.
 
 Each preset is one `.birdpreset` file in `~/Library/Audio/Presets/SpaceKidLabs/BIRD` (**Show folder** opens it). To share one, send the file; to add one, put it in that folder and reopen the menu. Files from older versions load, with new parameters at their defaults.
 
@@ -125,9 +142,10 @@ own timbre. The fundamental stays put, and without a master it does nothing. Dir
 | Routing | 8 bipolar routes × 9 sources × 15 destinations; timbral motion does not implicitly route into pitch |
 | Output | Low-pass, eight-line reverb with diffusion (Size sets its decay and pre-delay; the top dies first), width, output gain and a limiter that hears 1.5 ms ahead |
 | Performance | 12 voices, repeated notes strike the ringing body, sustain, ±2-semitone pitch bend, mod wheel, channel/polyphonic pressure; a thirteenth note replaces the quietest releasing voice, or else the oldest |
-| Host | VST3 / CLAP / AU, 70 automatable parameters, DAW state persistence |
+| FX | A five-slot rack of SpaceKidLabs' free signature effects (Diode, Phaser, Chorus, Delay, Reverb) after Output and before the limiter |
+| Host | VST3 / CLAP / AU, 70 automatable synth parameters plus 35 for the FX rack, DAW state persistence |
 
-These modal families use designed spectra rather than measurements of particular physical objects. The FM and folding stages are creative sound generators, not a claim of fully band-limited nonlinear processing. LFOs are free-running in Hz; there is no tempo sync or MPE. Pitch bend and mod wheel are global. The formant and output filters receive the average active-voice modulation depth.
+These modal families use designed spectra rather than measurements of particular physical objects. The FM and folding stages are creative sound generators, not a claim of fully band-limited nonlinear processing. LFOs are free-running in Hz; only the FX Delay and the Phaser's Sync mode follow the host tempo. There is no MPE. Pitch bend and mod wheel are global. The formant and output filters receive the average active-voice modulation depth.
 
 The audio thread uses preallocated state and no locks or per-sample allocations. Meter data use atomics. Pole updates are smoothed and modal amplitudes are limited radially. The small body/exciter diagrams illustrate the model; the output scope displays audio samples.
 

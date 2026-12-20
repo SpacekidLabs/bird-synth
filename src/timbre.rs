@@ -7,6 +7,7 @@ use std::f32::consts::{PI, TAU};
 /// The most modes a body has; a multiple of `LANES`.
 const MODES: usize = 32;
 /// Modes computed side by side.
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 const LANES: usize = 4;
 /// Level of each exciter alone next to GRAINS, averaged over all bodies
 /// (measured at the default Energy). DUST is raised less than measured, so that
@@ -331,9 +332,11 @@ impl Contact {
         let travel = self.travel;
         let whole = travel as usize;
         let part = travel - whole as f32;
-        let at = |back: usize| self.jet[(self.write + JET - back) % JET];
-        let late = at(whole) * (1. - part) + at(whole + 1) * part;
-        self.write = (self.write + 1) % JET;
+        let mask = JET - 1;
+        let i0 = self.write.wrapping_sub(whole) & mask;
+        let i1 = i0.wrapping_sub(1) & mask;
+        let late = self.jet[i0] * (1. - part) + self.jet[i1] * part;
+        self.write = (self.write + 1) & mask;
         let mut force = 0.;
         let [bow, jet, reed] = touch.shares;
         let alone = bow == 0. || jet == 0.;
@@ -364,13 +367,16 @@ impl Contact {
             let across = (open + touch.noise - motion / level).clamp(-1., 1.);
             force += level * hold * (0.9 + 0.3 * p) * across * (1. - across.abs());
         }
-        let folded = (force * (1.6 + 6. * touch.fold)).sin() * 0.4;
-        force += (folded - force) * touch.fold;
+        if touch.fold > 0. {
+            let folded = (force * (1.6 + 6. * touch.fold)).sin() * 0.4;
+            force += (folded - force) * touch.fold;
+        }
         self.smooth += self.coeffs[0] * (force - self.smooth);
         self.smooth * touch.amount
     }
 }
 type Modes = [f32; MODES];
+#[repr(C, align(16))]
 struct ModalBank {
     re: Modes,
     im: Modes,
@@ -386,11 +392,16 @@ struct ModalBank {
     count: usize,
     /// The part of the gain that belongs to the pole.
     pole_gain: Modes,
+    /// `pole_gain * strike(position) * rolloff(damping) * scale`: cached so `scan` modulation avoids sin/div.
+    base_gain: Modes,
+    base_gain_key: [f32; 2],
     /// What the poles and the gains were last made for.
     pole_key: [f32; 7],
     gain_key: [f32; 3],
     counter: u32,
     initialized: bool,
+    poles_settled: bool,
+    gain_settled: bool,
 }
 impl ModalBank {
     fn new() -> Self {
@@ -408,10 +419,14 @@ impl ModalBank {
             push: 0.,
             count: 0,
             pole_gain: zero,
+            base_gain: zero,
+            base_gain_key: [f32::NAN; 2],
             pole_key: [f32::NAN; 7],
             gain_key: [f32::NAN; 3],
             counter: 0,
             initialized: false,
+            poles_settled: false,
+            gain_settled: false,
         }
     }
     fn reset(&mut self) {
@@ -439,22 +454,49 @@ impl ModalBank {
         self.drive(input, 0.)
     }
     /// The motion under an exciter, from what rings already.
+    #[inline]
+    #[allow(clippy::needless_return)]
     fn motion(&self) -> f32 {
-        let mut sums = [0.; LANES];
-        let pairs = self
-            .re
-            .chunks_exact(LANES)
-            .zip(self.reach.chunks_exact(LANES));
-        for (re, reach) in pairs.take(self.count / LANES) {
-            for k in 0..LANES {
-                sums[k] += re[k] * reach[k];
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            use std::arch::aarch64::*;
+            let mut v_sum0 = vdupq_n_f32(0.);
+            let mut v_sum1 = vdupq_n_f32(0.);
+            let re_ptr = self.re.as_ptr();
+            let r_ptr = self.reach.as_ptr();
+            let mut i = 0;
+            while i + 8 <= self.count {
+                v_sum0 = vfmaq_f32(v_sum0, vld1q_f32(re_ptr.add(i)), vld1q_f32(r_ptr.add(i)));
+                v_sum1 = vfmaq_f32(
+                    v_sum1,
+                    vld1q_f32(re_ptr.add(i + 4)),
+                    vld1q_f32(r_ptr.add(i + 4)),
+                );
+                i += 8;
             }
+            if i < self.count {
+                v_sum0 = vfmaq_f32(v_sum0, vld1q_f32(re_ptr.add(i)), vld1q_f32(r_ptr.add(i)));
+            }
+            return vaddvq_f32(vaddq_f32(v_sum0, v_sum1)) * 0.45;
         }
-        sums.iter().sum::<f32>() * 0.45
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let mut sums = [0.; LANES];
+            let pairs = self
+                .re
+                .chunks_exact(LANES)
+                .zip(self.reach.chunks_exact(LANES));
+            for (re, reach) in pairs.take(self.count / LANES) {
+                for k in 0..LANES {
+                    sums[k] += re[k] * reach[k];
+                }
+            }
+            sums.iter().sum::<f32>() * 0.45
+        }
     }
-    /// Moves on by one sample without any input. `drop` is the strike's share of
-    /// the membrane's pitch drop, 0 to 1.
-    fn turn(
+    /// Updates target poles/gains every 32 samples.
+    #[inline]
+    fn update_coeffs(
         &mut self,
         freq: f32,
         decay: f32,
@@ -503,7 +545,11 @@ impl ModalBank {
                     let nyquist = (1. - ((hz / sr - 0.35) / 0.1).clamp(0., 1.)).max(0.);
                     self.pole_gain[i] =
                         nyquist * ((1. - radius) * sr / 48000.).sqrt() * 1.5 * material.level;
-                    self.reach[i] = nyquist * ratio.powf(-material.reach);
+                    self.reach[i] = if material.reach == 0. {
+                        nyquist
+                    } else {
+                        nyquist * ratio.powf(-material.reach)
+                    };
                 }
                 // As much per period as a waveguide takes, more for a body that dies
                 // fast: too much would drag it off its pitch.
@@ -511,74 +557,470 @@ impl ModalBank {
                 let loss = 6.907755 / (material.life(1., decay, damping) * sr);
                 let turn = 2. * freq / sr;
                 self.push = (turn + (PUSH * loss).min(0.8 * turn)).min(0.8 / total.max(0.1)) / 0.45;
+                self.poles_settled = false;
+            }
+            let bg_key = [position, damping];
+            if moved || bg_key != self.base_gain_key {
+                self.base_gain_key = bg_key;
+                let last = (count - 1) as f32;
+                let inv_last = last.recip();
+                let scale = 0.22 * material.upper * (11. * inv_last).sqrt();
+                let damp_term = 11. * (0.08 + damping * 0.22) * material.tilt;
+                self.base_gain[0] = 0.42 * self.pole_gain[0];
+                for i in 1..count {
+                    let place = i as f32 * inv_last;
+                    let strike = 0.2 + 0.8 * ((i + 1) as f32 * PI * position).sin().abs();
+                    let rolloff = (1. + place * damp_term).recip();
+                    self.base_gain[i] = scale * strike * rolloff * self.pole_gain[i];
+                }
             }
             let key = [scan, position, damping];
             if moved || key != self.gain_key {
                 self.gain_key = key;
-                for i in 0..count {
-                    self.target_gain[i] =
-                        material.gain(i, scan, position, damping, false) * self.pole_gain[i];
+                // Gaussian recurrence: exp(-14 * (i*h - scan)^2) needs only 2 exp() calls
+                // instead of `count - 1` exp() calls, exact to f32 precision in f64.
+                let h = 1.0_f64 / (count - 1) as f64;
+                let s = scan as f64;
+                let x1 = h - s;
+                let mut g = (-14.0 * x1 * x1).exp();
+                let mut r = (-14.0 * (2.0 * h * x1 + h * h)).exp();
+                let d = (-28.0 * h * h).exp();
+                self.target_gain[0] = self.base_gain[0];
+                for i in 1..count {
+                    let scan_gain = 0.14 + 0.86 * (g as f32);
+                    self.target_gain[i] = self.base_gain[i] * scan_gain;
+                    g *= r;
+                    r *= d;
                 }
+                self.gain_settled = false;
             }
             if !self.initialized {
                 self.cr = self.target_cr;
                 self.ci = self.target_ci;
                 self.gain = self.target_gain;
+                self.poles_settled = true;
+                self.gain_settled = true;
             }
             self.initialized = true;
         }
-        self.counter = (self.counter + 1) % 32;
-        for start in (0..count).step_by(LANES) {
-            let re = lane(&mut self.re, start);
-            let im = lane(&mut self.im, start);
-            let cr = lane(&mut self.cr, start);
-            let ci = lane(&mut self.ci, start);
-            let gain = lane(&mut self.gain, start);
-            let target_cr = lane(&mut self.target_cr, start);
-            let target_ci = lane(&mut self.target_ci, start);
-            let target_gain = lane(&mut self.target_gain, start);
-            for k in 0..LANES {
-                // Interpolating complex poles stays inside the unit disk and avoids
-                // coefficient jumps while spectral structure is being modulated.
-                cr[k] += (target_cr[k] - cr[k]) * 0.035;
-                ci[k] += (target_ci[k] - ci[k]) * 0.035;
-                gain[k] += (target_gain[k] - gain[k]) * 0.035;
-                let x = re[k] * cr[k] - im[k] * ci[k];
-                im[k] = re[k] * ci[k] + im[k] * cr[k];
-                re[k] = x;
+        self.counter = (self.counter + 1) & 31;
+    }
+    /// Moves on by one sample without any input. `drop` is the strike's share of
+    /// the membrane's pitch drop, 0 to 1.
+    #[allow(clippy::needless_return)]
+    fn turn(
+        &mut self,
+        freq: f32,
+        decay: f32,
+        damping: f32,
+        damper: f32,
+        drop: f32,
+        structure: f32,
+        scan: f32,
+        position: f32,
+        snap: Option<Snap>,
+        model: usize,
+        sr: f32,
+    ) {
+        self.update_coeffs(
+            freq, decay, damping, damper, drop, structure, scan, position, snap, model, sr,
+        );
+        let count = self.count;
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            use std::arch::aarch64::*;
+            let v_s = vdupq_n_f32(0.035);
+            let re_ptr = self.re.as_mut_ptr();
+            let im_ptr = self.im.as_mut_ptr();
+            let cr_ptr = self.cr.as_mut_ptr();
+            let ci_ptr = self.ci.as_mut_ptr();
+            if !self.poles_settled {
+                let tcr_ptr = self.target_cr.as_ptr();
+                let tci_ptr = self.target_ci.as_ptr();
+                let mut i = 0;
+                while i < count {
+                    let cr = vld1q_f32(cr_ptr.add(i));
+                    let ci = vld1q_f32(ci_ptr.add(i));
+                    let cr = vfmaq_f32(cr, vsubq_f32(vld1q_f32(tcr_ptr.add(i)), cr), v_s);
+                    let ci = vfmaq_f32(ci, vsubq_f32(vld1q_f32(tci_ptr.add(i)), ci), v_s);
+                    vst1q_f32(cr_ptr.add(i), cr);
+                    vst1q_f32(ci_ptr.add(i), ci);
+                    i += 4;
+                }
             }
+            if !self.gain_settled {
+                let g_ptr = self.gain.as_mut_ptr();
+                let tg_ptr = self.target_gain.as_ptr();
+                let mut i = 0;
+                while i < count {
+                    let g = vld1q_f32(g_ptr.add(i));
+                    let g = vfmaq_f32(g, vsubq_f32(vld1q_f32(tg_ptr.add(i)), g), v_s);
+                    vst1q_f32(g_ptr.add(i), g);
+                    i += 4;
+                }
+            }
+            let mut i = 0;
+            while i < count {
+                let re = vld1q_f32(re_ptr.add(i));
+                let im = vld1q_f32(im_ptr.add(i));
+                let cr = vld1q_f32(cr_ptr.add(i));
+                let ci = vld1q_f32(ci_ptr.add(i));
+                let nr = vfmsq_f32(vmulq_f32(re, cr), im, ci);
+                let ni = vfmaq_f32(vmulq_f32(re, ci), im, cr);
+                vst1q_f32(re_ptr.add(i), nr);
+                vst1q_f32(im_ptr.add(i), ni);
+                i += 4;
+            }
+            return;
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            if !self.poles_settled {
+                for i in 0..count {
+                    self.cr[i] += (self.target_cr[i] - self.cr[i]) * 0.035;
+                    self.ci[i] += (self.target_ci[i] - self.ci[i]) * 0.035;
+                }
+            }
+            if !self.gain_settled {
+                for i in 0..count {
+                    self.gain[i] += (self.target_gain[i] - self.gain[i]) * 0.035;
+                }
+            }
+            for start in (0..count).step_by(LANES) {
+                let re = lane(&mut self.re, start);
+                let im = lane(&mut self.im, start);
+                let cr = lane(&mut self.cr, start);
+                let ci = lane(&mut self.ci, start);
+                for k in 0..LANES {
+                    let x = re[k] * cr[k] - im[k] * ci[k];
+                    im[k] = re[k] * ci[k] + im[k] * cr[k];
+                    re[k] = x;
+                }
+            }
+        }
+    }
+    /// Fused `turn` + `drive(input, 0)` when no listening exciter is active:
+    /// halves memory traffic and uses 4-wide NEON SIMD on Apple Silicon.
+    #[inline]
+    #[allow(clippy::needless_return)]
+    fn tick_direct(
+        &mut self,
+        input: f32,
+        freq: f32,
+        decay: f32,
+        damping: f32,
+        damper: f32,
+        drop: f32,
+        structure: f32,
+        scan: f32,
+        position: f32,
+        snap: Option<Snap>,
+        model: usize,
+        sr: f32,
+    ) -> f32 {
+        self.update_coeffs(
+            freq, decay, damping, damper, drop, structure, scan, position, snap, model, sr,
+        );
+        let count = self.count;
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            use std::arch::aarch64::*;
+            let v_in = vdupq_n_f32(input);
+            let v_s = vdupq_n_f32(0.035);
+            let mut v_sum0 = vdupq_n_f32(0.);
+            let mut v_sum1 = vdupq_n_f32(0.);
+            let mut v_max0 = vdupq_n_f32(0.);
+            let mut v_max1 = vdupq_n_f32(0.);
+            let re_ptr = self.re.as_mut_ptr();
+            let im_ptr = self.im.as_mut_ptr();
+            let cr_ptr = self.cr.as_mut_ptr();
+            let ci_ptr = self.ci.as_mut_ptr();
+            let g_ptr = self.gain.as_mut_ptr();
+            let tcr_ptr = self.target_cr.as_ptr();
+            let tci_ptr = self.target_ci.as_ptr();
+            let tg_ptr = self.target_gain.as_ptr();
+            let mut i = 0;
+            if self.poles_settled && self.gain_settled {
+                while i + 8 <= count {
+                    let re0 = vld1q_f32(re_ptr.add(i));
+                    let im0 = vld1q_f32(im_ptr.add(i));
+                    let cr0 = vld1q_f32(cr_ptr.add(i));
+                    let ci0 = vld1q_f32(ci_ptr.add(i));
+                    let g0 = vld1q_f32(g_ptr.add(i));
+                    let re1 = vld1q_f32(re_ptr.add(i + 4));
+                    let im1 = vld1q_f32(im_ptr.add(i + 4));
+                    let cr1 = vld1q_f32(cr_ptr.add(i + 4));
+                    let ci1 = vld1q_f32(ci_ptr.add(i + 4));
+                    let g1 = vld1q_f32(g_ptr.add(i + 4));
+                    let nr0 = vfmaq_f32(vfmsq_f32(vmulq_f32(re0, cr0), im0, ci0), v_in, g0);
+                    let ni0 = vfmaq_f32(vmulq_f32(re0, ci0), im0, cr0);
+                    let nr1 = vfmaq_f32(vfmsq_f32(vmulq_f32(re1, cr1), im1, ci1), v_in, g1);
+                    let ni1 = vfmaq_f32(vmulq_f32(re1, ci1), im1, cr1);
+                    vst1q_f32(re_ptr.add(i), nr0);
+                    vst1q_f32(im_ptr.add(i), ni0);
+                    vst1q_f32(re_ptr.add(i + 4), nr1);
+                    vst1q_f32(im_ptr.add(i + 4), ni1);
+                    v_max0 = vmaxq_f32(v_max0, vfmaq_f32(vmulq_f32(nr0, nr0), ni0, ni0));
+                    v_max1 = vmaxq_f32(v_max1, vfmaq_f32(vmulq_f32(nr1, nr1), ni1, ni1));
+                    v_sum0 = vaddq_f32(v_sum0, ni0);
+                    v_sum1 = vaddq_f32(v_sum1, ni1);
+                    i += 8;
+                }
+                if i < count {
+                    let re = vld1q_f32(re_ptr.add(i));
+                    let im = vld1q_f32(im_ptr.add(i));
+                    let cr = vld1q_f32(cr_ptr.add(i));
+                    let ci = vld1q_f32(ci_ptr.add(i));
+                    let g = vld1q_f32(g_ptr.add(i));
+                    let nr = vfmaq_f32(vfmsq_f32(vmulq_f32(re, cr), im, ci), v_in, g);
+                    let ni = vfmaq_f32(vmulq_f32(re, ci), im, cr);
+                    vst1q_f32(re_ptr.add(i), nr);
+                    vst1q_f32(im_ptr.add(i), ni);
+                    v_max0 = vmaxq_f32(v_max0, vfmaq_f32(vmulq_f32(nr, nr), ni, ni));
+                    v_sum0 = vaddq_f32(v_sum0, ni);
+                }
+            } else if self.poles_settled {
+                while i + 8 <= count {
+                    let re0 = vld1q_f32(re_ptr.add(i));
+                    let im0 = vld1q_f32(im_ptr.add(i));
+                    let cr0 = vld1q_f32(cr_ptr.add(i));
+                    let ci0 = vld1q_f32(ci_ptr.add(i));
+                    let g0 = vld1q_f32(g_ptr.add(i));
+                    let tg0 = vld1q_f32(tg_ptr.add(i));
+                    let g0 = vfmaq_f32(g0, vsubq_f32(tg0, g0), v_s);
+                    let re1 = vld1q_f32(re_ptr.add(i + 4));
+                    let im1 = vld1q_f32(im_ptr.add(i + 4));
+                    let cr1 = vld1q_f32(cr_ptr.add(i + 4));
+                    let ci1 = vld1q_f32(ci_ptr.add(i + 4));
+                    let g1 = vld1q_f32(g_ptr.add(i + 4));
+                    let tg1 = vld1q_f32(tg_ptr.add(i + 4));
+                    let g1 = vfmaq_f32(g1, vsubq_f32(tg1, g1), v_s);
+                    vst1q_f32(g_ptr.add(i), g0);
+                    vst1q_f32(g_ptr.add(i + 4), g1);
+                    let nr0 = vfmaq_f32(vfmsq_f32(vmulq_f32(re0, cr0), im0, ci0), v_in, g0);
+                    let ni0 = vfmaq_f32(vmulq_f32(re0, ci0), im0, cr0);
+                    let nr1 = vfmaq_f32(vfmsq_f32(vmulq_f32(re1, cr1), im1, ci1), v_in, g1);
+                    let ni1 = vfmaq_f32(vmulq_f32(re1, ci1), im1, cr1);
+                    vst1q_f32(re_ptr.add(i), nr0);
+                    vst1q_f32(im_ptr.add(i), ni0);
+                    vst1q_f32(re_ptr.add(i + 4), nr1);
+                    vst1q_f32(im_ptr.add(i + 4), ni1);
+                    v_max0 = vmaxq_f32(v_max0, vfmaq_f32(vmulq_f32(nr0, nr0), ni0, ni0));
+                    v_max1 = vmaxq_f32(v_max1, vfmaq_f32(vmulq_f32(nr1, nr1), ni1, ni1));
+                    v_sum0 = vaddq_f32(v_sum0, ni0);
+                    v_sum1 = vaddq_f32(v_sum1, ni1);
+                    i += 8;
+                }
+                if i < count {
+                    let re = vld1q_f32(re_ptr.add(i));
+                    let im = vld1q_f32(im_ptr.add(i));
+                    let cr = vld1q_f32(cr_ptr.add(i));
+                    let ci = vld1q_f32(ci_ptr.add(i));
+                    let g = vld1q_f32(g_ptr.add(i));
+                    let tg = vld1q_f32(tg_ptr.add(i));
+                    let g = vfmaq_f32(g, vsubq_f32(tg, g), v_s);
+                    vst1q_f32(g_ptr.add(i), g);
+                    let nr = vfmaq_f32(vfmsq_f32(vmulq_f32(re, cr), im, ci), v_in, g);
+                    let ni = vfmaq_f32(vmulq_f32(re, ci), im, cr);
+                    vst1q_f32(re_ptr.add(i), nr);
+                    vst1q_f32(im_ptr.add(i), ni);
+                    v_max0 = vmaxq_f32(v_max0, vfmaq_f32(vmulq_f32(nr, nr), ni, ni));
+                    v_sum0 = vaddq_f32(v_sum0, ni);
+                }
+            } else {
+                while i + 8 <= count {
+                    let re0 = vld1q_f32(re_ptr.add(i));
+                    let im0 = vld1q_f32(im_ptr.add(i));
+                    let cr0 = vld1q_f32(cr_ptr.add(i));
+                    let ci0 = vld1q_f32(ci_ptr.add(i));
+                    let g0 = vld1q_f32(g_ptr.add(i));
+                    let cr0 = vfmaq_f32(cr0, vsubq_f32(vld1q_f32(tcr_ptr.add(i)), cr0), v_s);
+                    let ci0 = vfmaq_f32(ci0, vsubq_f32(vld1q_f32(tci_ptr.add(i)), ci0), v_s);
+                    let g0 = vfmaq_f32(g0, vsubq_f32(vld1q_f32(tg_ptr.add(i)), g0), v_s);
+                    let re1 = vld1q_f32(re_ptr.add(i + 4));
+                    let im1 = vld1q_f32(im_ptr.add(i + 4));
+                    let cr1 = vld1q_f32(cr_ptr.add(i + 4));
+                    let ci1 = vld1q_f32(ci_ptr.add(i + 4));
+                    let g1 = vld1q_f32(g_ptr.add(i + 4));
+                    let cr1 = vfmaq_f32(cr1, vsubq_f32(vld1q_f32(tcr_ptr.add(i + 4)), cr1), v_s);
+                    let ci1 = vfmaq_f32(ci1, vsubq_f32(vld1q_f32(tci_ptr.add(i + 4)), ci1), v_s);
+                    let g1 = vfmaq_f32(g1, vsubq_f32(vld1q_f32(tg_ptr.add(i + 4)), g1), v_s);
+                    vst1q_f32(cr_ptr.add(i), cr0);
+                    vst1q_f32(ci_ptr.add(i), ci0);
+                    vst1q_f32(g_ptr.add(i), g0);
+                    vst1q_f32(cr_ptr.add(i + 4), cr1);
+                    vst1q_f32(ci_ptr.add(i + 4), ci1);
+                    vst1q_f32(g_ptr.add(i + 4), g1);
+                    let nr0 = vfmaq_f32(vfmsq_f32(vmulq_f32(re0, cr0), im0, ci0), v_in, g0);
+                    let ni0 = vfmaq_f32(vmulq_f32(re0, ci0), im0, cr0);
+                    let nr1 = vfmaq_f32(vfmsq_f32(vmulq_f32(re1, cr1), im1, ci1), v_in, g1);
+                    let ni1 = vfmaq_f32(vmulq_f32(re1, ci1), im1, cr1);
+                    vst1q_f32(re_ptr.add(i), nr0);
+                    vst1q_f32(im_ptr.add(i), ni0);
+                    vst1q_f32(re_ptr.add(i + 4), nr1);
+                    vst1q_f32(im_ptr.add(i + 4), ni1);
+                    v_max0 = vmaxq_f32(v_max0, vfmaq_f32(vmulq_f32(nr0, nr0), ni0, ni0));
+                    v_max1 = vmaxq_f32(v_max1, vfmaq_f32(vmulq_f32(nr1, nr1), ni1, ni1));
+                    v_sum0 = vaddq_f32(v_sum0, ni0);
+                    v_sum1 = vaddq_f32(v_sum1, ni1);
+                    i += 8;
+                }
+                if i < count {
+                    let re = vld1q_f32(re_ptr.add(i));
+                    let im = vld1q_f32(im_ptr.add(i));
+                    let cr = vld1q_f32(cr_ptr.add(i));
+                    let ci = vld1q_f32(ci_ptr.add(i));
+                    let g = vld1q_f32(g_ptr.add(i));
+                    let cr = vfmaq_f32(cr, vsubq_f32(vld1q_f32(tcr_ptr.add(i)), cr), v_s);
+                    let ci = vfmaq_f32(ci, vsubq_f32(vld1q_f32(tci_ptr.add(i)), ci), v_s);
+                    let g = vfmaq_f32(g, vsubq_f32(vld1q_f32(tg_ptr.add(i)), g), v_s);
+                    vst1q_f32(cr_ptr.add(i), cr);
+                    vst1q_f32(ci_ptr.add(i), ci);
+                    vst1q_f32(g_ptr.add(i), g);
+                    let nr = vfmaq_f32(vfmsq_f32(vmulq_f32(re, cr), im, ci), v_in, g);
+                    let ni = vfmaq_f32(vmulq_f32(re, ci), im, cr);
+                    vst1q_f32(re_ptr.add(i), nr);
+                    vst1q_f32(im_ptr.add(i), ni);
+                    v_max0 = vmaxq_f32(v_max0, vfmaq_f32(vmulq_f32(nr, nr), ni, ni));
+                    v_sum0 = vaddq_f32(v_sum0, ni);
+                }
+            }
+            if vmaxvq_f32(vmaxq_f32(v_max0, v_max1)) > 4. {
+                let mut sum = 0.0_f32;
+                for k in 0..count {
+                    let e = self.re[k] * self.re[k] + self.im[k] * self.im[k];
+                    if e > 4. {
+                        let limit = 2. / e.sqrt();
+                        self.re[k] *= limit;
+                        self.im[k] *= limit;
+                    }
+                    sum += self.im[k];
+                }
+                return sum * 0.45;
+            }
+            return vaddvq_f32(vaddq_f32(v_sum0, v_sum1)) * 0.45;
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            if !self.poles_settled {
+                for i in 0..count {
+                    self.cr[i] += (self.target_cr[i] - self.cr[i]) * 0.035;
+                    self.ci[i] += (self.target_ci[i] - self.ci[i]) * 0.035;
+                }
+            }
+            if !self.gain_settled {
+                for i in 0..count {
+                    self.gain[i] += (self.target_gain[i] - self.gain[i]) * 0.035;
+                }
+            }
+            let mut sums = [0.; LANES];
+            let mut max_e = 0.0_f32;
+            for start in (0..count).step_by(LANES) {
+                let re = lane(&mut self.re, start);
+                let im = lane(&mut self.im, start);
+                let cr = lane(&mut self.cr, start);
+                let ci = lane(&mut self.ci, start);
+                let gain = lane(&mut self.gain, start);
+                for k in 0..LANES {
+                    let nr = re[k] * cr[k] - im[k] * ci[k] + input * gain[k];
+                    let ni = re[k] * ci[k] + im[k] * cr[k];
+                    re[k] = nr;
+                    im[k] = ni;
+                    max_e = max_e.max(nr * nr + ni * ni);
+                    sums[k] += ni;
+                }
+            }
+            if max_e > 4. {
+                let mut sum = 0.0_f32;
+                for k in 0..count {
+                    let e = self.re[k] * self.re[k] + self.im[k] * self.im[k];
+                    if e > 4. {
+                        let limit = 2. / e.sqrt();
+                        self.re[k] *= limit;
+                        self.im[k] *= limit;
+                    }
+                    sum += self.im[k];
+                }
+                return sum * 0.45;
+            }
+            (sums[0] + sums[1] + sums[2] + sums[3]) * 0.45
         }
     }
     /// Adds the input and an exciter's force, and returns the output.
+    #[inline]
+    #[allow(clippy::needless_return)]
     fn drive(&mut self, input: f32, force: f32) -> f32 {
         let force = force * self.push;
-        let mut sums = [0.; LANES];
-        for start in (0..self.count).step_by(LANES) {
-            let re = lane(&mut self.re, start);
-            let im = lane(&mut self.im, start);
-            let gain = lane(&mut self.gain, start);
-            let reach = lane(&mut self.reach, start);
-            for k in 0..LANES {
-                re[k] += input * gain[k] + force * reach[k];
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            use std::arch::aarch64::*;
+            let v_in = vdupq_n_f32(input);
+            let v_f = vdupq_n_f32(force);
+            let mut v_sum = vdupq_n_f32(0.);
+            let mut v_max_e = vdupq_n_f32(0.);
+            let re_ptr = self.re.as_mut_ptr();
+            let im_ptr = self.im.as_mut_ptr();
+            let g_ptr = self.gain.as_ptr();
+            let r_ptr = self.reach.as_ptr();
+            let mut i = 0;
+            while i < self.count {
+                let mut re = vld1q_f32(re_ptr.add(i));
+                let im = vld1q_f32(im_ptr.add(i));
+                re = vfmaq_f32(
+                    vfmaq_f32(re, v_in, vld1q_f32(g_ptr.add(i))),
+                    v_f,
+                    vld1q_f32(r_ptr.add(i)),
+                );
+                vst1q_f32(re_ptr.add(i), re);
+                let e = vfmaq_f32(vmulq_f32(re, re), im, im);
+                v_max_e = vmaxq_f32(v_max_e, e);
+                v_sum = vaddq_f32(v_sum, im);
+                i += 4;
             }
-            // Limit complex amplitude radially instead of clipping the waveform.
-            // Rarely needed, so the roots stay out of the common path.
-            let energy: [f32; LANES] = std::array::from_fn(|k| re[k] * re[k] + im[k] * im[k]);
-            if energy.iter().fold(0_f32, |a, &b| a.max(b)) > 4. {
+            if vmaxvq_f32(v_max_e) > 4. {
+                let mut sum = 0.0_f32;
+                for k in 0..self.count {
+                    let e = self.re[k] * self.re[k] + self.im[k] * self.im[k];
+                    if e > 4. {
+                        let limit = 2. / e.sqrt();
+                        self.re[k] *= limit;
+                        self.im[k] *= limit;
+                    }
+                    sum += self.im[k];
+                }
+                return sum * 0.45;
+            }
+            return vaddvq_f32(v_sum) * 0.45;
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let mut sums = [0.; LANES];
+            for start in (0..self.count).step_by(LANES) {
+                let re = lane(&mut self.re, start);
+                let im = lane(&mut self.im, start);
+                let gain = lane(&mut self.gain, start);
+                let reach = lane(&mut self.reach, start);
                 for k in 0..LANES {
-                    let limit = 2. / energy[k].max(4.).sqrt();
-                    re[k] *= limit;
-                    im[k] *= limit;
+                    re[k] += input * gain[k] + force * reach[k];
+                }
+                let energy: [f32; LANES] = std::array::from_fn(|k| re[k] * re[k] + im[k] * im[k]);
+                if energy.iter().fold(0_f32, |a, &b| a.max(b)) > 4. {
+                    for k in 0..LANES {
+                        let limit = 2. / energy[k].max(4.).sqrt();
+                        re[k] *= limit;
+                        im[k] *= limit;
+                    }
+                }
+                for k in 0..LANES {
+                    sums[k] += im[k];
                 }
             }
-            for k in 0..LANES {
-                sums[k] += im[k];
-            }
+            sums.iter().sum::<f32>() * 0.45
         }
-        sums.iter().sum::<f32>() * 0.45
     }
 }
 /// Fixed-size lanes let the compiler use vector instructions.
+#[cfg(not(target_arch = "aarch64"))]
 fn lane(x: &mut Modes, start: usize) -> &mut [f32; LANES] {
     (&mut x[start..start + LANES]).try_into().unwrap()
 }
@@ -629,6 +1071,37 @@ impl Resonators {
         // Only String -> Tube has two guide models. Its alternate tube
         // is an odd-mode bank so no delay state is ticked twice.
         let guided = |slot: usize| chosen[slot] < 2 && !(slot == 1 && chosen[0] == 0);
+        if !touch.active() {
+            // Fast path: no listening exciter (Pluck, Hit, FM, Grains, Dust).
+            let mut outputs = [0.; 2];
+            let mut gains = [1.; 2];
+            for slot in 0..slots {
+                let model = chosen[slot];
+                let hiss = touch.hiss * touch.amount * MATERIALS[model].hiss;
+                let inp = input + hiss;
+                outputs[slot] = if guided(slot) {
+                    gains[slot] = GUIDE_GAIN[model];
+                    self.guide.turn(
+                        freq,
+                        decay,
+                        damp,
+                        disp,
+                        damper,
+                        model as u8,
+                        touch.position,
+                        sr,
+                    );
+                    self.guide.drive(inp, 0.)
+                } else {
+                    self.banks[slot].tick_direct(
+                        inp, freq, decay, damp, damper, drop, structure, scan, position, snap,
+                        model, sr,
+                    )
+                };
+            }
+            let [a, b] = [outputs[0] * (1. - morph), outputs[1] * morph];
+            return [a + b, a * gains[0] + b * gains[1]];
+        }
         let sides = [(1. - morph).sqrt(), morph.sqrt()];
         let mut motion = 0.;
         for slot in 0..slots {
@@ -650,21 +1123,15 @@ impl Resonators {
                 bank.turn(
                     freq, decay, damp, damper, drop, structure, scan, position, snap, model, sr,
                 );
-                if touch.active() {
-                    motion += sides[slot] * bank.motion();
-                }
+                motion += sides[slot] * bank.motion();
             }
         }
-        let force = if touch.active() {
-            let [a, b] = chosen.map(|model| &MATERIALS[model].grip);
-            let grips = std::array::from_fn(|i| Grip {
-                hold: a[i].hold + (b[i].hold - a[i].hold) * morph,
-                level: a[i].level + (b[i].level - a[i].level) * morph,
-            });
-            self.contact.force(touch, &grips, motion, freq, sr)
-        } else {
-            0.
-        };
+        let [a, b] = chosen.map(|model| &MATERIALS[model].grip);
+        let grips = std::array::from_fn(|i| Grip {
+            hold: a[i].hold + (b[i].hold - a[i].hold) * morph,
+            level: a[i].level + (b[i].level - a[i].level) * morph,
+        });
+        let force = self.contact.force(touch, &grips, motion, freq, sr);
         let mut outputs = [0.; 2];
         let mut gains = [1.; 2];
         for slot in 0..slots {
@@ -692,6 +1159,9 @@ pub(crate) struct Body {
     fade: f32,
     /// What is left of the last strike's pitch drop.
     drop: f32,
+    drop_sr: f32,
+    drop_decay: f32,
+    fade_step: f32,
     /// Raw output, which drives the coupling.
     pub output: f32,
 }
@@ -703,6 +1173,9 @@ impl Body {
             started: false,
             fade: 0.,
             drop: 0.,
+            drop_sr: 0.,
+            drop_decay: 1.,
+            fade_step: 0.,
             output: 0.,
         }
     }
@@ -749,10 +1222,17 @@ impl Body {
             self.sets[self.current].model = model;
             self.fade = 1.;
         }
+        if sr != self.drop_sr {
+            self.drop_sr = sr;
+            self.drop_decay = (-1. / (MEMBRANE_DROP_TIME * sr)).exp();
+            self.fade_step = (MODEL_FADE * sr).recip();
+        }
         let drop = self.drop * struck;
-        self.drop *= (-1. / (MEMBRANE_DROP_TIME * sr)).exp();
-        if self.drop < 0.0001 {
-            self.drop = 0.;
+        if self.drop > 0. {
+            self.drop *= self.drop_decay;
+            if self.drop < 0.0001 {
+                self.drop = 0.;
+            }
         }
         let mut run = |set: usize| {
             self.sets[set].tick(
@@ -766,7 +1246,7 @@ impl Body {
             for (new, old) in output.iter_mut().zip(old) {
                 *new += (old - *new) * self.fade;
             }
-            self.fade -= (MODEL_FADE * sr).recip();
+            self.fade -= self.fade_step;
         }
         self.output = output[0].clamp(-16., 16.);
         output[1].clamp(-16., 16.)
@@ -774,7 +1254,11 @@ impl Body {
 }
 #[derive(Clone, Copy, Default)]
 struct Grain {
-    phase: f32,
+    cos: f64,
+    sin: f64,
+    dcos: f64,
+    dsin: f64,
+    last_freq: f32,
     age: f32,
     step: f32,
     ratio: f32,
@@ -787,6 +1271,8 @@ pub(crate) struct Excitation {
     fm_phase: f32,
     noise_lp: f32,
     burst: f32,
+    burst_key: [f32; 3],
+    burst_decay: f32,
     /// How hard the current strike is, next to the first one of the note.
     strike: f32,
     rising: bool,
@@ -803,6 +1289,8 @@ impl Excitation {
             fm_phase: 0.,
             noise_lp: 0.,
             burst: 1.,
+            burst_key: [f32::NAN; 3],
+            burst_decay: 1.,
             strike: 1.,
             rising: false,
             clock: 1.,
@@ -864,23 +1352,26 @@ impl Excitation {
             brightness,
             position,
         };
-        let blend = (1. - morph).hypot(morph);
+        let inv_m = 1. - morph;
+        let blend = (inv_m * inv_m + morph * morph).sqrt();
         let gain = match (LISTENS[mode], LISTENS[next]) {
-            (None, None) => ((1. - morph) * EXCITER_LEVEL[mode])
-                .hypot(morph * EXCITER_LEVEL[next])
-                .recip(),
+            (None, None) => {
+                let a = inv_m * EXCITER_LEVEL[mode];
+                let b = morph * EXCITER_LEVEL[next];
+                (a * a + b * b).sqrt().recip()
+            }
             (None, Some(_)) => (EXCITER_LEVEL[mode] * blend).recip(),
             (Some(_), None) => (EXCITER_LEVEL[next] * blend).recip(),
             (Some(_), Some(_)) => 1.,
         };
-        for (exciter, share) in [(mode, 1. - morph), (next, morph)] {
+        for (exciter, share) in [(mode, inv_m), (next, morph)] {
             if let Some(kind) = LISTENS[exciter] {
                 touch.shares[kind] += share / blend;
             }
         }
         // The fundamental has to win: the bow stays off the ends, and the jet and
         // the reed stay where it answers best.
-        let all = touch.shares.iter().sum::<f32>();
+        let all = touch.shares[0] + touch.shares[1] + touch.shares[2];
         if all > 0. {
             let bow = touch.shares[0] / all;
             touch.position = (0.225 + 0.06 * position.min(1. - position)) * bow
@@ -889,44 +1380,78 @@ impl Excitation {
         let random = self.rng as f32 / u32::MAX as f32;
         let noise = random * 2. - 1.;
         self.noise_lp += (0.03 + brightness * 0.9) * (noise - self.noise_lp);
-        self.phase = (self.phase + frequency / sr).fract();
-        self.fm_phase = (self.fm_phase + frequency * ratio / sr).fract();
+        let sr_recip = sr.recip();
+        self.phase = (self.phase + frequency * sr_recip).fract();
+        self.fm_phase = (self.fm_phase + frequency * ratio * sr_recip).fract();
+        let need_fm = mode == 4 || (morph > 0. && next == 4);
+        let need_grains = mode == 5 || (morph > 0. && next == 5);
         let pulse = if self.phase < position {
             1. - position
         } else {
             -position
         };
         let raw = self.noise_lp * (1. - texture * 0.55) + pulse * texture * 0.55;
-        let fm = (TAU * self.phase + (TAU * self.fm_phase).sin() * index).sin();
-        self.clock += density / sr;
+        let fm = if need_fm {
+            (TAU * self.phase + (TAU * self.fm_phase).sin() * index).sin()
+        } else {
+            0.
+        };
+        self.clock += density * sr_recip;
         if self.clock >= 1. {
             self.clock -= 1.;
-            let ratios = [1., 2., 3., 4., 5., 7., 9., 11.];
+            let ratios: [f32; 8] = [1., 2., 3., 4., 5., 7., 9., 11.];
+            let gratio = ratios[((self.rng >> 8) as usize) & 7];
+            let omega = std::f64::consts::TAU
+                * (frequency * gratio.min(sr * 0.4 / frequency)) as f64
+                / sr as f64;
+            let (dsin, dcos) = omega.sin_cos();
             self.grains[self.grain_index] = Grain {
-                phase: 0.,
+                cos: 1.,
+                sin: 0.,
+                dcos,
+                dsin,
+                last_freq: frequency,
                 age: 0.,
                 step: (sr * (0.008 + texture * 0.12)).recip(),
-                ratio: ratios[((self.rng >> 8) as usize) % 8],
+                ratio: gratio,
                 noise: random,
             };
-            self.grain_index = (self.grain_index + 1) % 8;
+            self.grain_index = (self.grain_index + 1) & 7;
         }
         let mut grains = 0.;
-        for grain in &mut self.grains {
-            if grain.step == 0. || grain.age >= 1. {
-                continue;
+        if need_grains {
+            let tone_w = 0.75 - texture * 0.65;
+            let noise_term = self.noise_lp * (0.25 + texture * 0.65);
+            for grain in &mut self.grains {
+                if grain.step == 0. || grain.age >= 1. {
+                    continue;
+                }
+                if frequency != grain.last_freq {
+                    grain.last_freq = frequency;
+                    let omega = std::f64::consts::TAU
+                        * (frequency * grain.ratio.min(sr * 0.4 / frequency)) as f64
+                        / sr as f64;
+                    let (dsin, dcos) = omega.sin_cos();
+                    grain.dcos = dcos;
+                    grain.dsin = dsin;
+                }
+                let nc = grain.cos * grain.dcos - grain.sin * grain.dsin;
+                let ns = grain.sin * grain.dcos + grain.cos * grain.dsin;
+                grain.cos = nc;
+                grain.sin = ns;
+                let window = 4. * grain.age * (1. - grain.age);
+                grains +=
+                    (ns as f32 * tone_w + noise_term) * window * window * (0.5 + grain.noise * 0.5);
+                grain.age += grain.step;
             }
-            grain.phase =
-                (grain.phase + frequency * grain.ratio.min(sr * 0.4 / frequency) / sr).fract();
-            let window = 4. * grain.age * (1. - grain.age);
-            grains += ((TAU * grain.phase).sin() * (0.75 - texture * 0.65)
-                + self.noise_lp * (0.25 + texture * 0.65))
-                * window
-                * window
-                * (0.5 + grain.noise * 0.5);
-            grain.age += grain.step;
+        } else {
+            for grain in &mut self.grains {
+                if grain.step > 0. && grain.age < 1. {
+                    grain.age += grain.step;
+                }
+            }
         }
-        let particle = if random < density * 2. / sr {
+        let particle = if random < density * 2. * sr_recip {
             (1. - random * sr / (density * 2.)) * 1.4
         } else {
             0.
@@ -962,13 +1487,28 @@ impl Excitation {
             * (bow * (0.08 + texture * 0.5)
                 + jet * (0.1 + texture * 0.6) * (0.3 + 1.7 * pressure)
                 + reed * (0.02 + texture * 0.2));
-        self.burst *= (-1. / (sr * (0.002 + position * 0.022) * contact)).exp();
-        let dry = sources[mode] * (1. - morph) + sources[next] * morph;
+        if self.burst > 1e-12 {
+            let bkey = [position, contact, sr];
+            if bkey != self.burst_key {
+                self.burst_key = bkey;
+                self.burst_decay = (-1. / (sr * (0.002 + position * 0.022) * contact)).exp();
+            }
+            self.burst *= self.burst_decay;
+        } else {
+            self.burst = 0.;
+        }
+        let dry = sources[mode] * inv_m + sources[next] * morph;
         // Two evaluation points soften folding transients; this is not a claim
         // of a fully band-limited nonlinear exciter.
-        let drive = 1. + fold * 22.;
-        let shape = |x: f32| x * (1. - fold) + (x * drive).sin() * fold * 0.16;
-        let out = (shape((self.previous + dry) * 0.5) + shape(dry)) * 0.5;
+        let out = if fold == 0. {
+            ((self.previous + dry) * 0.5 + dry) * 0.5
+        } else {
+            let drive = 1. + fold * 22.;
+            let inv_fold = 1. - fold;
+            let fold_gain = fold * 0.16;
+            let shape = |x: f32| x * inv_fold + (x * drive).sin() * fold_gain;
+            (shape((self.previous + dry) * 0.5) + shape(dry)) * 0.5
+        };
         self.previous = dry;
         (out * gain, touch)
     }
@@ -980,17 +1520,32 @@ struct Band {
 }
 pub(crate) struct Formants {
     bands: [[Band; 3]; 2],
+    last_pos: f32,
+    last_sr: f32,
+    coeffs: [f32; 3],
+    inv_denom: [f32; 3],
+    active: bool,
 }
 impl Formants {
     pub fn new() -> Self {
         Self {
             bands: [[Band::default(); 3]; 2],
+            last_pos: f32::NAN,
+            last_sr: f32::NAN,
+            coeffs: [0.; 3],
+            inv_denom: [1.; 3],
+            active: false,
         }
     }
     pub fn reset(&mut self) {
-        *self = Self::new();
+        self.bands = [[Band::default(); 3]; 2];
+        self.active = false;
     }
+    #[inline]
     pub fn tick(&mut self, l: f32, r: f32, position: f32, mix: f32, sr: f32) -> (f32, f32) {
+        if mix == 0. && !self.active {
+            return (l, r);
+        }
         // Morph through five vowel-like filter configurations, with stable TPT
         // state-variable sections. This layer changes spectral emphasis only.
         const VOWELS: [[f32; 3]; 5] = [
@@ -1000,20 +1555,34 @@ impl Formants {
             [500., 850., 2400.],
             [350., 600., 2200.],
         ];
-        let x = position.clamp(0., 1.) * 4.;
-        let i = x.floor() as usize;
-        let j = (i + 1).min(4);
-        let f = x - i as f32;
-        let coeffs: [f32; 3] = std::array::from_fn(|b| {
-            (PI * (VOWELS[i][b] * (1. - f) + VOWELS[j][b] * f).min(sr * 0.35) / sr).tan()
-        });
+        if position != self.last_pos || sr != self.last_sr {
+            self.last_pos = position;
+            self.last_sr = sr;
+            let x = position.clamp(0., 1.) * 4.;
+            let i = x.floor() as usize;
+            let j = (i + 1).min(4);
+            let f = x - i as f32;
+            for b in 0..3 {
+                let g =
+                    (PI * (VOWELS[i][b] * (1. - f) + VOWELS[j][b] * f).min(sr * 0.35) / sr).tan();
+                let k = 0.22 + b as f32 * 0.04;
+                self.coeffs[b] = g;
+                self.inv_denom[b] = (1. + g * (g + k)).recip();
+            }
+        }
+        if mix == 0. {
+            self.bands = [[Band::default(); 3]; 2];
+            self.active = false;
+            return (l, r);
+        }
+        self.active = true;
         let mut out = [0.; 2];
         for (ch, input) in [l, r].into_iter().enumerate() {
             let mut sum = 0.;
             for (b, state) in self.bands[ch].iter_mut().enumerate() {
-                let g = coeffs[b];
+                let g = self.coeffs[b];
                 let k = 0.22 + b as f32 * 0.04;
-                let v1 = (state.band + g * (input - state.low)) / (1. + g * (g + k));
+                let v1 = (state.band + g * (input - state.low)) * self.inv_denom[b];
                 let v2 = state.low + g * v1;
                 state.band = 2. * v1 - state.band;
                 state.low = 2. * v2 - state.low;
@@ -1038,6 +1607,15 @@ mod tests {
             im += x as f64 * window * phase.sin();
         }
         re * re + im * im
+    }
+    /// The NEON loops in ModalBank run 8 modes at a time, then one group of 4:
+    /// every material needs a mode count that leaves 0 or 4 over.
+    #[test]
+    fn mode_counts_fit_the_simd_loops() {
+        for m in &MATERIALS {
+            let n = m.ratios.len();
+            assert!(n <= MODES && n % 4 == 0 && n % 8 <= 4, "{n} modes");
+        }
     }
     #[test]
     fn modal_families_have_distinct_inharmonic_modes() {

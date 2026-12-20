@@ -50,48 +50,47 @@ struct Diffuser {
     gain: f32,
 }
 impl Diffuser {
+    #[inline(always)]
     fn tick(&mut self, x: f32) -> f32 {
         let delayed = self.line[self.at];
         let v = x - self.gain * delayed;
         self.line[self.at] = v;
-        self.at = (self.at + 1) % self.line.len();
+        self.at += 1;
+        if self.at == self.line.len() {
+            self.at = 0;
+        }
         delayed + self.gain * v
     }
 }
-/// A ring that is read between samples.
+/// A ring that is read between samples (power-of-two capacity for branchless masking).
 struct Ring {
     data: Vec<f32>,
+    mask: usize,
     at: usize,
 }
 impl Ring {
     fn new(samples: f32) -> Self {
+        let len = (samples as usize + 4).next_power_of_two();
         Self {
-            data: vec![0.; samples as usize + 4],
+            data: vec![0.; len],
+            mask: len - 1,
             at: 0,
         }
     }
+    #[inline(always)]
     fn write(&mut self, x: f32) {
-        self.at = if self.at + 1 == self.data.len() {
-            0
-        } else {
-            self.at + 1
-        };
+        self.at = (self.at + 1) & self.mask;
         self.data[self.at] = x;
     }
     /// `back` samples ago; 0 is the last one written.
+    #[inline(always)]
     fn read(&self, back: f32) -> f32 {
         let whole = back as usize;
         let part = back - whole as f32;
-        let get = |back: usize| {
-            let len = self.data.len();
-            let i = if self.at >= back {
-                self.at - back
-            } else {
-                self.at + len - back
-            };
-            self.data[i]
-        };
-        let (a, b) = (get(whole), get(whole + 1));
+        let i0 = self.at.wrapping_sub(whole) & self.mask;
+        let i1 = i0.wrapping_sub(1) & self.mask;
+        let a = self.data[i0];
+        let b = self.data[i1];
         a + (b - a) * part
     }
 }

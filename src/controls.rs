@@ -742,6 +742,7 @@ pub struct Shared {
     pub audio_ok: AtomicU32,
     pub mts_connected: AtomicU32,
     pub sample_rate: AtomicU32,
+    pub fx: std::sync::RwLock<crate::fx::FxPatch>,
 }
 impl Default for Shared {
     fn default() -> Self {
@@ -757,6 +758,7 @@ impl Default for Shared {
             audio_ok: AtomicU32::new(0),
             mts_connected: AtomicU32::new(0),
             sample_rate: AtomicU32::new(48000),
+            fx: std::sync::RwLock::new(crate::fx::FxPatch::default()),
         }
     }
 }
@@ -769,6 +771,14 @@ impl Shared {
     pub fn write(&self, patch: &Patch) {
         for (a, v) in self.values.iter().zip(patch.values) {
             a.store(v.to_bits(), Ordering::Relaxed);
+        }
+    }
+    pub fn read_fx(&self) -> crate::fx::FxPatch {
+        self.fx.read().map(|f| *f).unwrap_or_default()
+    }
+    pub fn write_fx(&self, fx: &crate::fx::FxPatch) {
+        if let Ok(mut guard) = self.fx.write() {
+            *guard = *fx;
         }
     }
 }
