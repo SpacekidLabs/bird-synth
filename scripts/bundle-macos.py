@@ -46,6 +46,14 @@ for suffix, binary, package in bundles:
     macos.mkdir(parents=True)
     executable = 'bird' if suffix == 'app' else 'BIRD'
     shutil.copy2(binary, macos / executable)
+    if suffix == 'component':
+        # The VST3 and CLAP are this same library, so they carry the AU's window class too. macOS keeps one class
+        # of each name per app: with the VST3 loaded first, the host found that one, not ours, and the AU had no
+        # window. So the AU's copy gets a name of its own, of the same length.
+        code = binary.read_bytes()
+        shared, own = b'wrapAsAUV2_cocoaUI_', b'wrapInAUV2_cocoaUI_'
+        assert len(shared) == len(own) and code.count(shared), 'the AU window class is not where it was: see clap-wrapper/build.rs'
+        (macos / executable).write_bytes(code.replace(shared, own))
     (macos / executable).chmod(0o755)
     info = dict(CFBundleName='BIRD', CFBundleDisplayName='BIRD', CFBundleIdentifier=f'audio.bird.waveguide.{suffix}',
                 CFBundleExecutable=executable, CFBundlePackageType=package, CFBundleShortVersionString=version,
