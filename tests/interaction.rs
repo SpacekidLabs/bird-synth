@@ -421,7 +421,8 @@ fn factory_presets_leave_the_fx_rack_alone() {
 /// own typeface.)
 #[test]
 fn opened_again_it_has_its_fonts() {
-    let (mut state, mut patch, shared) = (EditorState::default(), Patch::default(), Shared::default());
+    let (mut state, mut patch, shared) =
+        (EditorState::default(), Patch::default(), Shared::default());
     let mut open = |state: &mut EditorState| {
         let ctx = Context::default();
         state.window_opened();
