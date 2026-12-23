@@ -416,3 +416,21 @@ fn factory_presets_leave_the_fx_rack_alone() {
     assert!(p.matches(&bird::controls::preset(last)));
     assert_eq!(fx, rack);
 }
+
+/// The window closed and opened again: a new egui context, the same `EditorState`. (0.7.1 came back in egui's
+/// own typeface.)
+#[test]
+fn opened_again_it_has_its_fonts() {
+    let (mut state, mut patch, shared) = (EditorState::default(), Patch::default(), Shared::default());
+    let mut open = |state: &mut EditorState| {
+        let ctx = Context::default();
+        state.window_opened();
+        for i in 0..3 {
+            frame(&ctx, state, &mut patch, &shared, vec![], i as f64);
+        }
+        ctx.fonts(|f| f.lock().fonts.definitions().families.clone())
+    };
+    let first = open(&mut state);
+    assert_ne!(first, FontDefinitions::default().families);
+    assert_eq!(open(&mut state), first);
+}

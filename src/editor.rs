@@ -611,6 +611,11 @@ impl EditorState {
         self.update = Some(UpdateCheck::new("bird", "BIRD", env!("CARGO_PKG_VERSION")));
         self
     }
+    /// The host opened a new window, with an egui context of its own: it has none of our fonts yet. (0.7.1 came
+    /// back in egui's typeface.)
+    pub fn window_opened(&mut self) {
+        self.fonts_set = false;
+    }
     fn preset_name(&self) -> &str {
         match self.user.and_then(|i| self.library.entries.get(i)) {
             Some(entry) => &entry.name,

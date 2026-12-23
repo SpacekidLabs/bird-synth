@@ -199,7 +199,7 @@ impl Plugin for Bird {
                 EditorState::with_library(crate::presets::Library::user()).with_update_check(),
                 Gestures::default(),
             ),
-            |_, _| {},
+            |_, (state, _)| state.window_opened(),
             move |ctx, setter, (state, gestures)| {
                 let mut patch = params.patch();
                 let before = patch;
