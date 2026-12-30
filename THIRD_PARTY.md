@@ -5,7 +5,7 @@
 - The AU (macOS): the clap-wrapper crate 0.3.1 (MIT or Apache-2.0), which compiles free-audio clap-wrapper (MIT), the CLAP headers (MIT), Apple's AudioUnitSDK (Apache-2.0) and ghc::filesystem (MIT). https://github.com/free-audio/clap-wrapper
 - vst3-sys (selected by NIH-plug): GPL-3.0. https://github.com/robbert-vdh/vst3-sys
 - egui / eframe: MIT or Apache-2.0. https://github.com/emilk/egui
-- egui-baseview / baseview: MIT or Apache-2.0. See the pinned dependency sources for their exact license files.
+- egui-baseview / baseview: MIT or Apache-2.0. Patched copies in `vendor/`. See the pinned dependency sources for their exact license files.
 - CPAL: Apache-2.0. https://github.com/RustAudio/cpal
 - serde_json: MIT OR Apache-2.0. https://github.com/serde-rs/json
 - hound: Apache-2.0. https://github.com/ruuda/hound
